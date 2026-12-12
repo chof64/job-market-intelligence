@@ -40,7 +40,7 @@ mise install
    uv run uvicorn api.main:app --reload
    ```
 
-   The API listens on `http://127.0.0.1:8000` (`GET /` and `GET /api/health`).
+   The API listens on `http://127.0.0.1:8000` (`GET /` and `GET /health`), with no subdomain or subpath routing config required (Coolify can route a subdomain like `https://api.example.com` or strip a `/api` subpath prefix directly to `/`). Configure `CORS_ORIGINS` for cross-origin deployments.
 
 2. **Frontend (`frontend/`):**
 
@@ -51,7 +51,7 @@ mise install
    bun run dev
    ```
 
-   The Vite dev server listens on `http://localhost:5173` and proxies `/api/*` requests to `http://127.0.0.1:8000`.
+   `VITE_API_BASE_URL` is unset by default (the landing page runs standalone and displays "Not configured"). Set `VITE_API_BASE_URL` in `frontend/.env` to connect to the backend—for example `http://127.0.0.1:8000` locally, `https://api.example.com`, or `https://example.com/api`.
 
 ### Docker
 
@@ -67,7 +67,9 @@ docker build -t jmi-frontend ./frontend
 docker run --rm -p 8080:80 jmi-frontend
 ```
 
-For standalone frontend builds targeting a separate API origin, pass `--build-arg VITE_API_BASE_URL=https://api.example.com` when building the frontend image (and configure `CORS_ORIGINS` on the backend).
+By default, the frontend image builds with `VITE_API_BASE_URL` unset. Pass `--build-arg VITE_API_BASE_URL=https://api.example.com` or `--build-arg VITE_API_BASE_URL=https://example.com/api` when baking an API base URL into the image (and set `CORS_ORIGINS` on the backend when serving cross-origin).
+
+The backend container accepts optional `PORT` (default `8000`) and `BASE_PATH` (default `""`, e.g., `-e BASE_PATH=/api` so Swagger UI at `/docs` resolves `/api/openapi.json` when mounted under a subpath in Coolify).
 
 ## Notes & Limitations
 

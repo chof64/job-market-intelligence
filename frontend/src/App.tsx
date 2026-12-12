@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 
-import { fetchHealth, type HealthResponse } from "@/api/health";
+import { API_BASE_URL, fetchHealth, type HealthResponse } from "@/api/health";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,15 +14,22 @@ import {
 } from "@/components/ui/card";
 
 type HealthState =
+  | { kind: "unconfigured" }
   | { kind: "loading" }
   | { kind: "connected"; data: HealthResponse }
   | { kind: "offline"; error: string };
 
 export function App() {
-  const [state, setState] = useState<HealthState>({ kind: "loading" });
+  const [state, setState] = useState<HealthState>(() =>
+    API_BASE_URL ? { kind: "loading" } : { kind: "unconfigured" }
+  );
   const [refreshCount, setRefreshCount] = useState(0);
 
   useEffect(() => {
+    if (!API_BASE_URL) {
+      return;
+    }
+
     const controller = new AbortController();
 
     fetchHealth(controller.signal)
@@ -36,7 +43,11 @@ export function App() {
           return;
         }
         const message =
-          err instanceof Error ? err.message : "Unable to reach the FastAPI backend.";
+          err instanceof DOMException && err.name === "TimeoutError"
+            ? "Request timed out after 5s"
+            : err instanceof Error
+              ? err.message
+              : "Unable to reach the FastAPI backend.";
         setState({ kind: "offline", error: message });
       });
 
@@ -46,6 +57,9 @@ export function App() {
   }, [refreshCount]);
 
   function handleRefresh() {
+    if (!API_BASE_URL) {
+      return;
+    }
     setState({ kind: "loading" });
     setRefreshCount((count) => count + 1);
   }
@@ -55,7 +69,9 @@ export function App() {
       ? { variant: "default" as const, label: "Connected" }
       : state.kind === "loading"
         ? { variant: "secondary" as const, label: "Checking" }
-        : { variant: "destructive" as const, label: "Offline" };
+        : state.kind === "unconfigured"
+          ? { variant: "outline" as const, label: "Not configured" }
+          : { variant: "destructive" as const, label: "Offline" };
 
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col justify-center gap-6 px-6 py-12">
@@ -75,7 +91,16 @@ export function App() {
         <CardHeader>
           <CardTitle>Backend API Status</CardTitle>
           <CardDescription>
-            Live health check against FastAPI at <code>/api/health</code>
+            {API_BASE_URL ? (
+              <>
+                Live health check against FastAPI at{" "}
+                <code>{`${API_BASE_URL}/health`}</code>
+              </>
+            ) : (
+              <>
+                Set <code>VITE_API_BASE_URL</code> to connect to the FastAPI backend
+              </>
+            )}
           </CardDescription>
           <CardAction>
             <Badge variant={badgeConfig.variant}>{badgeConfig.label}</Badge>
@@ -87,6 +112,18 @@ export function App() {
             aria-live="polite"
             className="rounded-lg border bg-muted/40 p-4 text-sm"
           >
+            {state.kind === "unconfigured" && (
+              <div className="space-y-1">
+                <p className="font-medium">No backend API URL configured.</p>
+                <p className="text-xs text-muted-foreground">
+                  Set <code>VITE_API_BASE_URL</code> to your backend base URL (for example{" "}
+                  <code>http://127.0.0.1:8000</code>,{" "}
+                  <code>https://api.example.com</code>, or{" "}
+                  <code>https://example.com/api</code>).
+                </p>
+              </div>
+            )}
+
             {state.kind === "loading" && (
               <p className="text-muted-foreground">Checking FastAPI backend...</p>
             )}
@@ -122,19 +159,21 @@ export function App() {
             )}
           </div>
 
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={state.kind === "loading"}
-            onClick={handleRefresh}
-          >
-            <RefreshCw
-              className={state.kind === "loading" ? "animate-spin" : undefined}
-              data-icon="inline-start"
-            />
-            Refresh status
-          </Button>
+          {API_BASE_URL && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={state.kind === "loading"}
+              onClick={handleRefresh}
+            >
+              <RefreshCw
+                className={state.kind === "loading" ? "animate-spin" : undefined}
+                data-icon="inline-start"
+              />
+              Refresh status
+            </Button>
+          )}
         </CardContent>
       </Card>
 

@@ -4,12 +4,19 @@ export interface HealthResponse {
   message: string;
 }
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/$/, "");
 
 export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
-  const response = await fetch(`${API_BASE_URL}/api/health`, {
+  if (!API_BASE_URL) {
+    throw new Error("VITE_API_BASE_URL is not configured.");
+  }
+
+  const timeoutSignal = AbortSignal.timeout(5_000);
+  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+
+  const response = await fetch(`${API_BASE_URL}/health`, {
     headers: { Accept: "application/json" },
-    signal,
+    signal: combinedSignal,
   });
 
   if (!response.ok) {

@@ -1,18 +1,17 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from api.config import get_settings
+from api.config import Settings
 
 
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
-    settings = get_settings()
+    settings = Settings()
     app = FastAPI(title=settings.app_name)
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
-        allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -24,7 +23,7 @@ def create_app() -> FastAPI:
             "status": "ok",
         }
 
-    @app.get("/api/health")
+    @app.get("/health")
     def health() -> dict[str, str]:
         return {
             "status": "ok",
