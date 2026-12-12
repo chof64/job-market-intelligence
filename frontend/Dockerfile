@@ -19,4 +19,7 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 
 EXPOSE 80
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+    CMD ["wget", "-q", "--spider", "-T", "3", "-Y", "off", "http://127.0.0.1:80/"]
+
 CMD ["nginx", "-g", "daemon off;"]
