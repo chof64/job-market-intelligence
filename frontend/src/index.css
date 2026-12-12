@@ -127,3 +127,11 @@
     @apply font-sans;
   }
 }
+
+.chat-textarea-autosize {
+  field-sizing: content;
+  width: 100%;
+  height: auto;
+  min-block-size: 2.75rem;
+  max-block-size: 10rem;
+}
