@@ -41,10 +41,9 @@ export function ChatMessageList({
       <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
         <div className="max-w-lg space-y-4">
           <div className="space-y-1.5">
-            <h2 className="text-lg font-medium">Test the general chat agent</h2>
+            <h2 className="text-xl font-medium">Hi! How can I help?</h2>
             <p className="text-sm text-muted-foreground">
-              Send any message to verify the OpenAI-compatible provider, LangGraph
-              workflow, and temporary test tools end to end.
+              Ask about job openings, salaries, or career questions to get started.
             </p>
           </div>
           <div className="flex flex-wrap justify-center gap-2">

@@ -1,12 +1,4 @@
-import { API_BASE_URL } from "@/api/health";
-
-export interface ChatStatusResponse {
-  llm_configured: boolean;
-  model: string;
-  base_url_host: string;
-  workflow: string;
-  tools: string[];
-}
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/$/, "");
 
 export interface UIStatItem {
   label: string;
@@ -54,26 +46,6 @@ async function readErrorMessage(response: Response): Promise<string> {
     // Ignore non-JSON error bodies and fall back to status text.
   }
   return `Request failed with status ${response.status}`;
-}
-
-export async function fetchChatStatus(signal?: AbortSignal): Promise<ChatStatusResponse> {
-  if (!API_BASE_URL) {
-    throw new Error("VITE_API_BASE_URL is not configured.");
-  }
-
-  const timeoutSignal = AbortSignal.timeout(5_000);
-  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-
-  const response = await fetch(`${API_BASE_URL}/chat/status`, {
-    headers: { Accept: "application/json" },
-    signal: combinedSignal,
-  });
-
-  if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
-  }
-
-  return (await response.json()) as ChatStatusResponse;
 }
 
 export async function sendChatMessage(
