@@ -21,9 +21,53 @@ Loose monorepo separating the static frontend client from the Python backend:
 
 ## Getting Started
 
-1. Copy `.env.example` to `.env` in the relevant app directory and configure your PostgreSQL connection, OpenAI-compatible LLM endpoint/model, and job API credentials (never commit `.env` or secrets).
-2. Run the seed script in `backend/` to populate PostgreSQL with normalized job postings.
-3. Start the backend API server and the frontend dev server following the instructions in `backend/` and `frontend/`.
+### Prerequisites
+
+Install the project-pinned toolchain (`bun`, `python`, `uv`) with [mise](https://mise.jdx.dev/):
+
+```bash
+mise install
+```
+
+### Local Development
+
+1. **Backend (`backend/`):**
+
+   ```bash
+   cd backend
+   cp .env.example .env
+   uv sync
+   uv run uvicorn api.main:app --reload
+   ```
+
+   The API listens on `http://127.0.0.1:8000` (`GET /` and `GET /api/health`).
+
+2. **Frontend (`frontend/`):**
+
+   ```bash
+   cd frontend
+   cp .env.example .env
+   bun install
+   bun run dev
+   ```
+
+   The Vite dev server listens on `http://localhost:5173` and proxies `/api/*` requests to `http://127.0.0.1:8000`.
+
+### Docker
+
+Each app builds and runs independently:
+
+```bash
+# Backend container
+docker build -t jmi-backend ./backend
+docker run --rm -p 8000:8000 jmi-backend
+
+# Frontend container
+docker build -t jmi-frontend ./frontend
+docker run --rm -p 8080:80 jmi-frontend
+```
+
+For standalone frontend builds targeting a separate API origin, pass `--build-arg VITE_API_BASE_URL=https://api.example.com` when building the frontend image (and configure `CORS_ORIGINS` on the backend).
 
 ## Notes & Limitations
 
