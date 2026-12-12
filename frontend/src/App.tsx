@@ -1,197 +1,131 @@
-import { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertCircle, Plus } from "lucide-react";
 
-import { API_BASE_URL, fetchHealth, type HealthResponse } from "@/api/health";
-import { Badge } from "@/components/ui/badge";
+import { sendChatMessage } from "@/api/chat";
+import { ChatComposer } from "@/components/ChatComposer";
+import { ChatMessageList, type ChatTurn } from "@/components/ChatMessageList";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-
-type HealthState =
-  | { kind: "unconfigured" }
-  | { kind: "loading" }
-  | { kind: "connected"; data: HealthResponse }
-  | { kind: "offline"; error: string };
 
 export function App() {
-  const [state, setState] = useState<HealthState>(() =>
-    API_BASE_URL ? { kind: "loading" } : { kind: "unconfigured" }
-  );
-  const [refreshCount, setRefreshCount] = useState(0);
+  const [messages, setMessages] = useState<ChatTurn[]>([]);
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const [isSending, setIsSending] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const requestAbortRef = useRef<AbortController | null>(null);
+  const nextTurnIdRef = useRef(0);
 
   useEffect(() => {
-    if (!API_BASE_URL) {
-      return;
-    }
+    return () => {
+      requestAbortRef.current?.abort();
+    };
+  }, []);
 
-    const controller = new AbortController();
+  function handleNewChat() {
+    requestAbortRef.current?.abort();
+    requestAbortRef.current = null;
+    setMessages([]);
+    setThreadId(null);
+    setChatError(null);
+    setIsSending(false);
+  }
 
-    fetchHealth(controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) {
-          setState({ kind: "connected", data });
+  const handleSend = useCallback(
+    async (text: string) => {
+      if (requestAbortRef.current !== null) {
+        return;
+      }
+
+      const controller = new AbortController();
+      requestAbortRef.current = controller;
+
+      const userTurn: ChatTurn = {
+        id: `turn-${++nextTurnIdRef.current}`,
+        role: "user",
+        content: text,
+      };
+
+      setChatError(null);
+      setIsSending(true);
+      setMessages((prev) => [...prev, userTurn]);
+
+      try {
+        const response = await sendChatMessage(
+          { message: text, thread_id: threadId },
+          controller.signal,
+        );
+        if (controller.signal.aborted) {
+          return;
         }
-      })
-      .catch((err: unknown) => {
+        setThreadId(response.thread_id);
+        const assistantTurn: ChatTurn = {
+          id: `turn-${++nextTurnIdRef.current}`,
+          role: "assistant",
+          content: response.message,
+          response,
+        };
+        setMessages((prev) => [...prev, assistantTurn]);
+      } catch (err: unknown) {
         if (controller.signal.aborted) {
           return;
         }
         const message =
           err instanceof DOMException && err.name === "TimeoutError"
-            ? "Request timed out after 5s"
+            ? "Chat request timed out after 60s."
             : err instanceof Error
               ? err.message
-              : "Unable to reach the FastAPI backend.";
-        setState({ kind: "offline", error: message });
-      });
+              : "Failed to get a response from the chat agent.";
+        setChatError(message);
+      } finally {
+        if (requestAbortRef.current === controller) {
+          requestAbortRef.current = null;
+          setIsSending(false);
+        }
+      }
+    },
+    [threadId],
+  );
 
-    return () => {
-      controller.abort();
-    };
-  }, [refreshCount]);
-
-  function handleRefresh() {
-    if (!API_BASE_URL) {
-      return;
-    }
-    setState({ kind: "loading" });
-    setRefreshCount((count) => count + 1);
-  }
-
-  const badgeConfig =
-    state.kind === "connected"
-      ? { variant: "default" as const, label: "Connected" }
-      : state.kind === "loading"
-        ? { variant: "secondary" as const, label: "Checking" }
-        : state.kind === "unconfigured"
-          ? { variant: "outline" as const, label: "Not configured" }
-          : { variant: "destructive" as const, label: "Offline" };
+  const canReset = messages.length > 0 || threadId !== null || chatError !== null;
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-3xl flex-col justify-center gap-6 px-6 py-12">
-      <header className="space-y-3">
-        <Badge variant="secondary">Boilerplate Ready</Badge>
-        <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
+    <main className="mx-auto flex h-dvh max-w-3xl flex-col px-4 py-4 sm:px-6">
+      <header className="flex items-center justify-between gap-3 border-b pb-3">
+        <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
           Job Market Intelligence
         </h1>
-        <p className="text-base leading-relaxed text-muted-foreground">
-          Evidence-backed market intelligence powered by LangGraph and adaptive OpenUI
-          interfaces—turning real job postings into clear demand, compensation, and skill
-          benchmarks.
-        </p>
+
+        {canReset && (
+          <Button type="button" variant="outline" size="sm" onClick={handleNewChat}>
+            <Plus data-icon="inline-start" />
+            New chat
+          </Button>
+        )}
       </header>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Backend API Status</CardTitle>
-          <CardDescription>
-            {API_BASE_URL ? (
-              <>
-                Live health check against FastAPI at{" "}
-                <code>{`${API_BASE_URL}/health`}</code>
-              </>
-            ) : (
-              <>
-                Set <code>VITE_API_BASE_URL</code> to connect to the FastAPI backend
-              </>
-            )}
-          </CardDescription>
-          <CardAction>
-            <Badge variant={badgeConfig.variant}>{badgeConfig.label}</Badge>
-          </CardAction>
-        </CardHeader>
+      <ChatMessageList
+        messages={messages}
+        isSending={isSending}
+        onSelectPrompt={(prompt) => {
+          void handleSend(prompt);
+        }}
+      />
 
-        <CardContent className="space-y-4">
-          <div
-            aria-live="polite"
-            className="rounded-lg border bg-muted/40 p-4 text-sm"
-          >
-            {state.kind === "unconfigured" && (
-              <div className="space-y-1">
-                <p className="font-medium">No backend API URL configured.</p>
-                <p className="text-xs text-muted-foreground">
-                  Set <code>VITE_API_BASE_URL</code> to your backend base URL (for example{" "}
-                  <code>http://127.0.0.1:8000</code>,{" "}
-                  <code>https://api.example.com</code>, or{" "}
-                  <code>https://example.com/api</code>).
-                </p>
-              </div>
-            )}
+      {chatError && (
+        <div
+          role="alert"
+          className="mb-3 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+        >
+          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+          <span className="break-words">{chatError}</span>
+        </div>
+      )}
 
-            {state.kind === "loading" && (
-              <p className="text-muted-foreground">Checking FastAPI backend...</p>
-            )}
-
-            {state.kind === "connected" && (
-              <dl className="grid gap-2 sm:grid-cols-3">
-                <div>
-                  <dt className="text-xs text-muted-foreground">Message</dt>
-                  <dd className="font-medium">{state.data.message}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Service</dt>
-                  <dd className="font-mono text-xs">{state.data.service}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Status</dt>
-                  <dd className="font-mono text-xs">{state.data.status}</dd>
-                </div>
-              </dl>
-            )}
-
-            {state.kind === "offline" && (
-              <div className="space-y-1">
-                <p className="font-medium text-destructive">
-                  Backend unreachable ({state.error})
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Start FastAPI locally with{" "}
-                  <code>uv run uvicorn api.main:app --reload</code> inside{" "}
-                  <code>backend/</code>.
-                </p>
-              </div>
-            )}
-          </div>
-
-          {API_BASE_URL && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={state.kind === "loading"}
-              onClick={handleRefresh}
-            >
-              <RefreshCw
-                className={state.kind === "loading" ? "animate-spin" : undefined}
-                data-icon="inline-start"
-              />
-              Refresh status
-            </Button>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Next Up</CardTitle>
-          <CardDescription>
-            Planned building blocks for the chat-first intelligence workspace
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <ul className="list-disc space-y-1.5 pl-5 text-sm text-muted-foreground">
-            <li>PostgreSQL job-posting ingestion and normalization pipeline</li>
-            <li>LangGraph market-intelligence and open-ended conversational workflows</li>
-            <li>OpenUI visual market briefs, HITL clarification prompts, and prompt chips</li>
-          </ul>
-        </CardContent>
-      </Card>
+      <ChatComposer
+        isSending={isSending}
+        onSend={(message) => {
+          void handleSend(message);
+        }}
+      />
     </main>
   );
 }

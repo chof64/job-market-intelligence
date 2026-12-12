@@ -12,6 +12,10 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 
 COPY api ./api
+COPY providers ./providers
+COPY schemas ./schemas
+COPY tools ./tools
+COPY workflows ./workflows
 
 RUN useradd --system --no-create-home app
 USER app
