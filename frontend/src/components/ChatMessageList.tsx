@@ -16,7 +16,6 @@ export interface ChatTurn {
 interface ChatMessageListProps {
   messages: ChatTurn[];
   isSending: boolean;
-  disabled: boolean;
   onSelectPrompt: (prompt: string) => void;
 }
 
@@ -29,7 +28,6 @@ const STARTER_PROMPTS = [
 export function ChatMessageList({
   messages,
   isSending,
-  disabled,
   onSelectPrompt,
 }: ChatMessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -56,7 +54,7 @@ export function ChatMessageList({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={disabled}
+                disabled={isSending}
                 onClick={() => onSelectPrompt(prompt)}
               >
                 {prompt}
@@ -155,7 +153,7 @@ export function ChatMessageList({
                     type="button"
                     variant="outline"
                     size="xs"
-                    disabled={disabled}
+                    disabled={isSending}
                     onClick={() => onSelectPrompt(prompt)}
                   >
                     {prompt}

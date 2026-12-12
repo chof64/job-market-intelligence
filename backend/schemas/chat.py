@@ -8,8 +8,8 @@ from pydantic import BaseModel, Field, field_validator
 class ChatRequest(BaseModel):
     """Incoming chat message payload."""
 
-    message: str
-    thread_id: str | None = None
+    message: str = Field(max_length=8000)
+    thread_id: str | None = Field(default=None, max_length=128)
 
     @field_validator("message")
     @classmethod

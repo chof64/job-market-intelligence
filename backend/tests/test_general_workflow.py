@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 from collections.abc import Callable
 from typing import Any
@@ -35,6 +36,8 @@ class FakeChatModel(BaseChatModel):
         _ = (schema, kwargs)
         if self.structured_responder is None:
             raise RuntimeError("Structured output is not configured for this fake model.")
+        if inspect.iscoroutinefunction(self.structured_responder):
+            return RunnableLambda(lambda _msgs: None, afunc=self.structured_responder)
         return RunnableLambda(self.structured_responder)
 
     def _generate(
@@ -50,7 +53,9 @@ class FakeChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=reply)])
 
 
-def test_direct_response_without_tools() -> None:
+def test_direct_response_without_tools_skips_ui_pass() -> None:
+    structured_calls = 0
+
     def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
         assert tools_bound is True
         assert any(isinstance(msg, HumanMessage) for msg in messages)
@@ -58,6 +63,8 @@ def test_direct_response_without_tools() -> None:
 
     def structured(messages: list[BaseMessage]) -> GeneralTurnMetadata:
         _ = messages
+        nonlocal structured_calls
+        structured_calls += 1
         return GeneralTurnMetadata(
             ui_blocks=[
                 UIBlock(
@@ -66,7 +73,7 @@ def test_direct_response_without_tools() -> None:
                     items=[UIStatItem(label="Database", value="Not connected")],
                 )
             ],
-            next_prompts=["What tools do you have available?", "What is the current UTC time?"],
+            next_prompts=["Custom prompt"],
         )
 
     llm = FakeChatModel(responder=responder, structured_responder=structured)
@@ -78,13 +85,79 @@ def test_direct_response_without_tools() -> None:
     assert response.status == "completed"
     assert response.message == "Hello! No job database is connected yet."
     assert response.tools_used == []
+    assert response.ui_blocks == []
+    assert response.next_prompts == DEFAULT_NEXT_PROMPTS
+    assert structured_calls == 0
+
+
+def test_tool_turn_triggers_smart_ui_generation() -> None:
+    structured_calls = 0
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = tools_bound
+        tool_messages = [msg for msg in messages if isinstance(msg, ToolMessage)]
+        if not tool_messages:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_agent_info",
+                        "args": {},
+                        "id": "call_info",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        return AIMessage(content="The agent is in v0.1 test mode with no database connected.")
+
+    def structured(messages: list[BaseMessage]) -> GeneralTurnMetadata:
+        _ = messages
+        nonlocal structured_calls
+        structured_calls += 1
+        return GeneralTurnMetadata(
+            ui_blocks=[
+                UIBlock(
+                    type="stat_grid",
+                    title="Agent Status",
+                    items=[UIStatItem(label="Database", value="Not connected")],
+                )
+            ],
+            next_prompts=["What is the current UTC time?", "Convert $65/hour to annual salary"],
+        )
+
+    llm = FakeChatModel(responder=responder, structured_responder=structured)
+    graph = build_general_graph(llm)
+
+    response = asyncio.run(run_chat_turn(graph, message="Check agent status"))
+
+    assert structured_calls == 1
+    assert response.tools_used == ["get_agent_info"]
+    assert response.message == "The agent is in v0.1 test mode with no database connected."
     assert len(response.ui_blocks) == 1
     assert response.ui_blocks[0].items[0].label == "Database"
-    assert len(response.next_prompts) == 3
     assert response.next_prompts[:2] == [
-        "What tools do you have available?",
         "What is the current UTC time?",
+        "Convert $65/hour to annual salary",
     ]
+
+
+def test_empty_reply_on_second_turn_uses_fallback_not_turn_one() -> None:
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = tools_bound
+        human_count = sum(1 for msg in messages if isinstance(msg, HumanMessage))
+        if human_count == 1:
+            return AIMessage(content="Turn 1 unique reply.")
+        return AIMessage(content="")
+
+    llm = FakeChatModel(responder=responder)
+    graph = build_general_graph(llm)
+
+    turn1 = asyncio.run(run_chat_turn(graph, message="First message"))
+    assert turn1.message == "Turn 1 unique reply."
+
+    turn2 = asyncio.run(run_chat_turn(graph, message="Second message", thread_id=turn1.thread_id))
+    assert "Turn 1 unique reply." not in turn2.message
+    assert "could not generate a response" in turn2.message
 
 
 def test_react_tool_loop_and_multiturn_isolation() -> None:
@@ -214,8 +287,21 @@ def test_tool_error_is_handled_gracefully() -> None:
 
 def test_structured_output_failure_falls_back_gracefully() -> None:
     def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
-        _ = (messages, tools_bound)
-        return AIMessage(content="Plain reply preserved verbatim.")
+        _ = tools_bound
+        tool_messages = [msg for msg in messages if isinstance(msg, ToolMessage)]
+        if not tool_messages:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_agent_info",
+                        "args": {},
+                        "id": "call_fail_meta",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        return AIMessage(content="Tool reply preserved verbatim.")
 
     def failing_structured(messages: list[BaseMessage]) -> GeneralTurnMetadata:
         _ = messages
@@ -224,7 +310,27 @@ def test_structured_output_failure_falls_back_gracefully() -> None:
     llm = FakeChatModel(responder=responder, structured_responder=failing_structured)
     graph = build_general_graph(llm)
 
-    turn = asyncio.run(run_chat_turn(graph, message="Hello"))
-    assert turn.message == "Plain reply preserved verbatim."
+    turn = asyncio.run(run_chat_turn(graph, message="Status?"))
+    assert turn.tools_used == ["get_agent_info"]
+    assert turn.message == "Tool reply preserved verbatim."
+    assert turn.ui_blocks == []
+    assert turn.next_prompts == DEFAULT_NEXT_PROMPTS
+
+
+def test_structured_output_timeout_falls_back_gracefully() -> None:
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
+        return AIMessage(content="| Role | Salary |\n| --- | --- |\n| Engineer | $120k |")
+
+    async def slow_structured(messages: list[BaseMessage]) -> GeneralTurnMetadata:
+        _ = messages
+        await asyncio.sleep(0.2)
+        return GeneralTurnMetadata(ui_blocks=[], next_prompts=["Never reached"])
+
+    llm = FakeChatModel(responder=responder, structured_responder=slow_structured)
+    graph = build_general_graph(llm, metadata_timeout_seconds=0.05)
+
+    turn = asyncio.run(run_chat_turn(graph, message="Show table"))
+    assert "| Role | Salary |" in turn.message
     assert turn.ui_blocks == []
     assert turn.next_prompts == DEFAULT_NEXT_PROMPTS

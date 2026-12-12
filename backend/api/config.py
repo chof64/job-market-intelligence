@@ -40,5 +40,8 @@ class Settings(BaseSettings):
     @property
     def llm_base_url_host(self) -> str:
         """Return the host portion of the configured LLM base URL without credentials."""
-        netloc = urlparse(self.resolved_llm_base_url).netloc
-        return netloc.rsplit("@", 1)[-1] or self.resolved_llm_base_url
+        raw = self.resolved_llm_base_url
+        candidate = raw if "://" in raw else f"https://{raw}"
+        netloc = urlparse(candidate).netloc
+        host = netloc.rsplit("@", 1)[-1].strip()
+        return host or "invalid-url"

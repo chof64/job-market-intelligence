@@ -79,6 +79,7 @@ function ChatWorkspace() {
   const [isSending, setIsSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
+  const nextTurnIdRef = useRef(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -129,7 +130,7 @@ function ChatWorkspace() {
 
   const handleSend = useCallback(
     async (text: string) => {
-      if (isSending) {
+      if (requestAbortRef.current !== null) {
         return;
       }
 
@@ -137,7 +138,7 @@ function ChatWorkspace() {
       requestAbortRef.current = controller;
 
       const userTurn: ChatTurn = {
-        id: crypto.randomUUID(),
+        id: `turn-${++nextTurnIdRef.current}`,
         role: "user",
         content: text,
       };
@@ -156,7 +157,7 @@ function ChatWorkspace() {
         }
         setThreadId(response.thread_id);
         const assistantTurn: ChatTurn = {
-          id: crypto.randomUUID(),
+          id: `turn-${++nextTurnIdRef.current}`,
           role: "assistant",
           content: response.message,
           response,
@@ -180,15 +181,33 @@ function ChatWorkspace() {
         }
       }
     },
-    [isSending, threadId],
+    [threadId],
   );
 
   const backendBadge =
     backendState.kind === "connected"
-      ? { variant: "default" as const, label: "Backend connected" }
+      ? backendState.health.status === "ok"
+        ? {
+            variant: "default" as const,
+            label: "Backend connected",
+            title: `${backendState.health.service} (${backendState.health.status}): ${backendState.health.message}`,
+          }
+        : {
+            variant: "destructive" as const,
+            label: `Backend ${backendState.health.status}`,
+            title: `${backendState.health.service}: ${backendState.health.message}`,
+          }
       : backendState.kind === "loading"
-        ? { variant: "secondary" as const, label: "Checking backend" }
-        : { variant: "destructive" as const, label: "Backend offline" };
+        ? {
+            variant: "secondary" as const,
+            label: "Checking backend",
+            title: "Checking /health and /chat/status",
+          }
+        : {
+            variant: "destructive" as const,
+            label: "Backend offline",
+            title: backendState.error,
+          };
 
   const llmBadge =
     backendState.kind !== "connected"
@@ -216,7 +235,9 @@ function ChatWorkspace() {
             <Badge variant="outline">General Agent v0.1</Badge>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant={backendBadge.variant}>{backendBadge.label}</Badge>
+            <Badge variant={backendBadge.variant} title={backendBadge.title}>
+              {backendBadge.label}
+            </Badge>
             {llmBadge && <Badge variant={llmBadge.variant}>{llmBadge.label}</Badge>}
             {threadId && (
               <Badge variant="outline" className="font-mono">
@@ -288,7 +309,6 @@ function ChatWorkspace() {
       <ChatMessageList
         messages={messages}
         isSending={isSending}
-        disabled={isSending}
         onSelectPrompt={(prompt) => {
           void handleSend(prompt);
         }}
@@ -305,7 +325,6 @@ function ChatWorkspace() {
       )}
 
       <ChatComposer
-        disabled={false}
         isSending={isSending}
         onSend={(message) => {
           void handleSend(message);

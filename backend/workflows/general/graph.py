@@ -24,6 +24,7 @@ def build_general_graph(
     *,
     tools: Sequence[BaseTool] | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
+    metadata_timeout_seconds: float = 10.0,
 ) -> Any:
     """Compile the general ReAct-style StateGraph with a checkpointer."""
     active_tools = list(GENERAL_TOOLS if tools is None else tools)
@@ -32,7 +33,10 @@ def build_general_graph(
     workflow = StateGraph(GeneralState)
     workflow.add_node("agent", create_agent_node(llm, active_tools))
     workflow.add_node("tools", create_tool_node(active_tools))
-    workflow.add_node("finalize", create_finalize_node(llm))
+    workflow.add_node(
+        "finalize",
+        create_finalize_node(llm, metadata_timeout_seconds=metadata_timeout_seconds),
+    )
 
     workflow.add_edge(START, "agent")
     workflow.add_conditional_edges(

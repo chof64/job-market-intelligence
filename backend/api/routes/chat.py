@@ -62,10 +62,6 @@ async def chat_turn(payload: ChatRequest, request: Request) -> ChatResponse:
     settings: Settings = request.app.state.settings
     try:
         graph = _get_or_create_graph(request)
-    except LLMConfigurationError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-    try:
         return await run_chat_turn(
             graph,
             message=payload.message,
@@ -73,8 +69,6 @@ async def chat_turn(payload: ChatRequest, request: Request) -> ChatResponse:
         )
     except LLMConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except HTTPException:
-        raise
     except Exception as exc:
         logger.exception("Chat turn failed for workflow=general")
         raise HTTPException(

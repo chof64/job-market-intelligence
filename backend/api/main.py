@@ -13,6 +13,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title=settings.app_name)
 
     app.state.settings = settings
+    # shortcut: single-process in-memory checkpointer grows unboundedly in RAM until PostgreSQL replaces it.
     app.state.checkpointer = InMemorySaver()
     app.state.llm_factory = get_chat_model
     app.state.general_graph = None
