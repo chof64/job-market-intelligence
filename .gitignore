@@ -1,0 +1,26 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Frontend / Bun / Vite
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Local databases & OS files
+*.db
+*.sqlite*
+.DS_Store
