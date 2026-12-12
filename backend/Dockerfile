@@ -18,4 +18,7 @@ USER app
 
 EXPOSE 8000
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["python", "-c", "import http.client, os, sys; conn = http.client.HTTPConnection('127.0.0.1', int(os.environ.get('PORT') or 8000), timeout=3); conn.request('GET', '/health'); r = conn.getresponse(); r.read(); sys.exit(0 if r.status == 200 else 1)"]
+
 CMD ["sh", "-c", "exec uvicorn api.main:app --host 0.0.0.0 --port \"${PORT:-8000}\" --root-path \"${BASE_PATH:-}\""]
