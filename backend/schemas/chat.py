@@ -62,13 +62,3 @@ class ChatResponse(BaseModel):
     ui_blocks: list[UIBlock] = Field(default_factory=list)
     next_prompts: list[str] = Field(default_factory=list)
     tools_used: list[str] = Field(default_factory=list)
-
-
-class ChatStatusResponse(BaseModel):
-    """Non-secret readiness status for the general chat agent."""
-
-    llm_configured: bool
-    model: str
-    base_url_host: str
-    workflow: Literal["general"] = "general"
-    tools: list[str] = Field(default_factory=list)

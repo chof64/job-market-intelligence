@@ -47,53 +47,6 @@ class ApiFakeChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=self.responder(messages))])
 
 
-def test_chat_status_unconfigured(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setenv("LLM_API_KEY", "")
-    client = TestClient(create_app())
-
-    response = client.get("/chat/status")
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["llm_configured"] is False
-    assert payload["workflow"] == "general"
-    assert "get_current_utc_time" in payload["tools"]
-
-
-def test_chat_status_configured_hides_credentials(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setenv("LLM_API_KEY", "sk-super-secret-value")
-    monkeypatch.setenv("LLM_BASE_URL", "https://user:pass@api.example.com/v1")
-    monkeypatch.setenv("LLM_MODEL", "test-model")
-    client = TestClient(create_app())
-
-    response = client.get("/chat/status")
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["llm_configured"] is True
-    assert payload["model"] == "test-model"
-    assert payload["base_url_host"] == "api.example.com"
-    assert "sk-super-secret-value" not in response.text
-    assert "user:pass" not in response.text
-
-
-def test_chat_status_sanitizes_schemeless_and_invalid_base_urls(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setenv("LLM_API_KEY", "sk-super-secret-value")
-    monkeypatch.setenv("LLM_BASE_URL", "user:secret@api.example.com/v1?api_key=leak")
-    schemeless_client = TestClient(create_app())
-    schemeless_res = schemeless_client.get("/chat/status")
-    assert schemeless_res.status_code == 200
-    assert schemeless_res.json()["base_url_host"] == "api.example.com"
-    assert "secret" not in schemeless_res.text
-    assert "leak" not in schemeless_res.text
-
-    monkeypatch.setenv("LLM_BASE_URL", ":///secret-path?key=123")
-    invalid_client = TestClient(create_app())
-    invalid_res = invalid_client.get("/chat/status")
-    assert invalid_res.status_code == 200
-    assert invalid_res.json()["base_url_host"] == "invalid-url"
-    assert "secret-path" not in invalid_res.text
-    assert "123" not in invalid_res.text
-
-
 def test_chat_returns_503_when_llm_unconfigured(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_API_KEY", "")
     client = TestClient(create_app())

@@ -1,5 +1,3 @@
-from urllib.parse import urlparse
-
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,12 +34,3 @@ class Settings(BaseSettings):
     def resolved_llm_base_url(self) -> str:
         """Return the effective OpenAI-compatible base URL."""
         return self.llm_base_url.strip() or "https://api.openai.com/v1"
-
-    @property
-    def llm_base_url_host(self) -> str:
-        """Return the host portion of the configured LLM base URL without credentials."""
-        raw = self.resolved_llm_base_url
-        candidate = raw if "://" in raw else f"https://{raw}"
-        netloc = urlparse(candidate).netloc
-        host = netloc.rsplit("@", 1)[-1].strip()
-        return host or "invalid-url"

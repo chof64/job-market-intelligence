@@ -7,8 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from api.config import Settings
 from providers.llm import LLMConfigurationError
-from schemas.chat import ChatRequest, ChatResponse, ChatStatusResponse
-from tools import GENERAL_TOOLS
+from schemas.chat import ChatRequest, ChatResponse
 from workflows.general import build_general_graph
 from workflows.router import run_chat_turn
 
@@ -41,19 +40,6 @@ def _get_or_create_graph(request: Request) -> Any:
     graph = build_general_graph(llm, checkpointer=request.app.state.checkpointer)
     request.app.state.general_graph = graph
     return graph
-
-
-@router.get("/status", response_model=ChatStatusResponse)
-def chat_status(request: Request) -> ChatStatusResponse:
-    """Return non-secret readiness metadata for the general chat agent."""
-    settings: Settings = request.app.state.settings
-    return ChatStatusResponse(
-        llm_configured=settings.llm_configured,
-        model=settings.llm_model,
-        base_url_host=settings.llm_base_url_host,
-        workflow="general",
-        tools=[tool.name for tool in GENERAL_TOOLS],
-    )
 
 
 @router.post("", response_model=ChatResponse)
