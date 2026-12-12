@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.config import Settings
+from api.routes import router as api_router
 
 
 def create_app() -> FastAPI:
@@ -16,20 +17,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    @app.get("/")
-    def root() -> dict[str, str]:
-        return {
-            "message": "Job Market Intelligence API",
-            "status": "ok",
-        }
-
-    @app.get("/health")
-    def health() -> dict[str, str]:
-        return {
-            "status": "ok",
-            "service": "job-market-intelligence-api",
-            "message": "OK",
-        }
+    app.include_router(api_router)
 
     return app
 
