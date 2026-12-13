@@ -125,25 +125,23 @@ export function App() {
             }}
           />
 
-          <div className="shrink-0 px-4 pt-2 pb-4 sm:px-6 sm:pb-6">
-            <div className="mx-auto w-full max-w-3xl space-y-2.5">
-              {chatError && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-2xl border border-transparent bg-destructive/10 px-4 py-2.5 text-xs text-destructive forced-colors:border-[CanvasText]"
-                >
-                  <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  <span className="break-words">{chatError}</span>
-                </div>
-              )}
+          <div className="mx-auto w-full max-w-3xl shrink-0 space-y-2.5 px-4 pt-2 pb-4 sm:px-6 sm:pb-6">
+            {chatError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-2xl border border-transparent bg-destructive/10 px-4 py-2.5 text-xs text-destructive forced-colors:border-[CanvasText]"
+              >
+                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span className="break-words">{chatError}</span>
+              </div>
+            )}
 
-              <ChatComposer
-                isSending={isSending}
-                onSend={(message) => {
-                  void handleSend(message);
-                }}
-              />
-            </div>
+            <ChatComposer
+              isSending={isSending}
+              onSend={(message) => {
+                void handleSend(message);
+              }}
+            />
           </div>
         </main>
       </div>

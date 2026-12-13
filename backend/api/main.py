@@ -18,12 +18,13 @@ def create_app() -> FastAPI:
     app.state.llm_factory = get_chat_model
     app.state.general_graph = None
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origin_list,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    if settings.cors_origin_list:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_origin_list,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     app.include_router(api_router)
 

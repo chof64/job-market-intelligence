@@ -40,7 +40,7 @@ mise install
    uv run uvicorn api.main:app --reload
    ```
 
-   The API listens on `http://127.0.0.1:8000` (`GET /` and `GET /health`), with no subdomain or subpath routing config required (Coolify can route a subdomain like `https://api.example.com` or strip a `/api` subpath prefix directly to `/`). Configure `CORS_ORIGINS` for cross-origin deployments.
+   The API listens on `http://127.0.0.1:8000` (`GET /` and `GET /health`), with no subdomain or subpath routing config required (Coolify can route a subdomain like `https://api.example.com` or strip a `/api` subpath prefix directly to `/`). `CORS_ORIGINS` is unset by default (no cross-origin requests are allowed), so set it explicitly when serving cross-origin—including local development (for example, `CORS_ORIGINS=http://localhost:5173` in `backend/.env` when connecting the Vite dev server).
 
 2. **Frontend (`frontend/`):**
 
