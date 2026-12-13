@@ -25,13 +25,14 @@ Prioritize simplicity and straightforwardness. Keep shared infrastructure (`api/
 job-market-intelligence/
 ├── backend/
 │   ├── api/                        # FastAPI app, routes (chat/stream, resume, sessions, stats)
+│   ├── db/                         # Postgres connector (pool, checkpointer, lifespan)
 │   ├── providers/                  # Shared OpenAI-compatible LLM client & env config
 │   ├── workflows/                  # LangGraph workflows grouped by domain
 │   │   ├── router.py               # Entry intent router (extensible for future workflows)
 │   │   ├── market_intelligence/    # state.py, nodes.py, edges.py, graph.py
 │   │   └── open_ended/             # state.py, nodes.py, edges.py, graph.py
 │   ├── tools/                      # Shared LangChain @tool functions (DB query, stats, live fetch)
-│   ├── data/                       # Source parsers/translators, PostgreSQL layer, seed scripts
+│   ├── data/                       # Source parsers/translators, seed scripts (Postgres connector lives in db/)
 │   ├── schemas/                    # Pydantic models (MarketBrief, session/chat, UI payloads)
 │   └── .env.example
 ├── frontend/
