@@ -144,7 +144,6 @@
 }
 
 .chat-scroller {
-  scrollbar-width: auto;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 
   @media (min-width: 50rem) {
