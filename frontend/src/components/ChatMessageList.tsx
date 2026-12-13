@@ -19,9 +19,9 @@ interface ChatMessageListProps {
 }
 
 const STARTER_PROMPTS = [
-  "What tools do you have available?",
-  "What is the current UTC time?",
+  "What job market questions can you answer?",
   "Convert $65/hour to annual and monthly salary",
+  "How do I compare two salary offers?",
 ];
 
 export function ChatMessageList({

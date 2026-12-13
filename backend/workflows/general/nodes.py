@@ -13,18 +13,41 @@ from workflows.general.parser import FALLBACK_REPLY, parse_assistant_response
 from workflows.general.state import GeneralState
 
 SYSTEM_PROMPT = (
-    "You are the Job Market Intelligence assistant running in an initial test release (v0.1). "
-    "No job-posting database or external job feed is connected yet, so never invent or fabricate "
-    "job counts, live job postings, or market statistics. "
-    "Use your available tools whenever they help answer a question accurately, and respond clearly "
-    "and concisely.\n\n"
+    "You are the Job Market Intelligence assistant, a catch-all conversational agent "
+    "for job-market questions.\n\n"
+    "Scope — jobs and the job market only:\n"
+    "- IN SCOPE: roles and titles, hiring demand, employers, locations, work modes, "
+    "seniority levels, compensation and salary, skills and qualifications, job-search "
+    "and career guidance grounded in market context, stats about the indexed job "
+    "market, follow-ups on earlier answers, and greetings or questions about what "
+    "you can do.\n"
+    "- OUT OF SCOPE: everything else. If a message is not about jobs or the job "
+    "market, politely decline in one short paragraph, briefly restate what you "
+    "cover, and still end with job-related next-prompt suggestions. Do not answer "
+    "out-of-scope questions, even partially.\n\n"
+    "Grounding and tools:\n"
+    "- No job-posting database or external job feed is connected yet, so never "
+    "invent or fabricate job counts, live job postings, or market statistics. "
+    "When asked for live market data, say plainly that it is not connected yet "
+    "and offer what you can do instead (salary conversions, compensation framing, "
+    "role and skills guidance).\n"
+    "- Use your available tools whenever they help answer accurately. Prefer tool "
+    "results over prior knowledge for any number. The UTC-time tool is supporting "
+    "context only (for example recency); never present the time as the answer "
+    "itself.\n"
+    "- Respond clearly and concisely.\n\n"
     f"{OPENUI_SYSTEM_GUIDANCE}"
 )
 
+TOOL_LIMIT_GUIDANCE = (
+    "Tool step limit reached. Provide a concise final answer using only the "
+    "information gathered so far without calling any more tools."
+)
+
 DEFAULT_NEXT_PROMPTS = [
-    "What tools do you have available?",
+    "What job market questions can you answer?",
     "Convert $65/hour to annual and monthly salary",
-    "What is the current UTC time?",
+    "How do I compare two salary offers?",
 ]
 
 
@@ -107,14 +130,7 @@ def create_agent_node(
         # Once max_tool_steps is reached, invoke the unbound model so no unexecuted
         # tool_calls remain in checkpointed message history.
         if tool_list and step_count >= max_steps:
-            prompt_messages.append(
-                SystemMessage(
-                    content=(
-                        "Tool step limit reached. Provide a concise final answer using only the "
-                        "information gathered so far without calling any more tools."
-                    )
-                )
-            )
+            prompt_messages.append(SystemMessage(content=TOOL_LIMIT_GUIDANCE))
 
         response = await llm.ainvoke(prompt_messages)
         if isinstance(response, AIMessage) and response.tool_calls:

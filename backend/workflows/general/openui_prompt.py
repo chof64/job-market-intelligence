@@ -84,12 +84,12 @@ Available Components:
 
 Example 1 — Quick conversational reply:
 root = Card([body])
-body = TextContent("I am running in test mode (v0.1) with local helper tools for server info, current UTC time, and salary period conversions. Ask whenever you want to test a calculation or check the time.")
+body = TextContent("I can help with job-market questions — roles and demand, compensation, skills, and comparing offers. Ask for a salary conversion or help comparing two offers to start.")
 
 ```next_prompts
-What tools do you have available?
+What job market questions can you answer?
 Convert $65/hour to annual and monthly salary
-What is the current UTC time?
+How do I compare two salary offers?
 ```
 
 Example 2 — Editorial visual brief (header + prose + 2x2 snippet cards + separator + tabs):
@@ -119,7 +119,7 @@ note = TextContent("*Calculations assume 52 paid weeks per year with no unpaid l
 ```next_prompts
 Convert $135,200/year back to an hourly rate for 35 hours/week
 Compare $65/hour against $75/hour annually
-What tools do you have available?
+How do I compare two salary offers?
 ```
 
 Example 3 — Interactive clarification form (no header for simple intake):
@@ -141,7 +141,17 @@ hoursSlider = Slider("hours-per-week", "discrete", 20, 60, 5, [40], "Hours/week"
 
 ```next_prompts
 Convert $65/hour to annual salary
-What is the current UTC time?
-What tools do you have available?
+Compare $65/hour against $75/hour annually
+What job market questions can you answer?
+```
+
+Example 4 — Out-of-scope decline (jobs and job market only):
+root = Card([body])
+body = TextContent("I can't help with that — I only cover jobs and the job market (roles, hiring demand, compensation, and skills). Ask for a salary conversion or help comparing two offers instead.")
+
+```next_prompts
+What job market questions can you answer?
+Convert $65/hour to annual and monthly salary
+How do I compare two salary offers?
 ```
 """.strip()
