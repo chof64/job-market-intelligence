@@ -1,0 +1,77 @@
+import os
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+from pytest import MonkeyPatch
+
+from api.config import Settings
+from api.main import create_app
+
+
+@pytest.fixture(autouse=True)
+def _clean_prefixed_env(monkeypatch: MonkeyPatch) -> None:
+    """Strip ambient LLM_*/CORS_* vars so each test starts from defaults."""
+    for key in [k for k in os.environ if k.upper().startswith(("LLM_", "CORS_"))]:
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_valid_config_loads_defaults(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = Settings()
+    assert settings.llm_timeout_seconds == 15.0
+    assert settings.llm_max_retries == 2
+    assert settings.llm_temperature == 0.2
+    assert create_app() is not None
+
+
+def test_negative_timeout_rejected(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "-5")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_zero_timeout_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(llm_timeout_seconds=0)
+
+
+def test_negative_retries_rejected(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_MAX_RETRIES", "-1")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_zero_retries_allowed() -> None:
+    assert Settings(llm_max_retries=0).llm_max_retries == 0
+
+
+def test_temperature_out_of_range_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(llm_temperature=-0.5)
+    with pytest.raises(ValidationError):
+        Settings(llm_temperature=2.5)
+
+
+def test_env_typo_rejected_with_hint(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_TIMEOU_SECONDS", "5")
+    with pytest.raises(ValidationError, match="did you mean LLM_TIMEOUT_SECONDS"):
+        Settings()
+
+
+def test_short_typo_still_rejected(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("CORS_ORIGIN", "http://a.test")
+    with pytest.raises(ValidationError, match="did you mean CORS_ORIGINS"):
+        Settings()
+
+
+def test_foreign_prefixed_var_ignored(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_FOO", "1")
+    assert Settings().llm_timeout_seconds == 15.0
+
+
+def test_dotenv_typo_rejected(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    tmp_path.joinpath(".env").write_text("LLM_TIMEOU_SECONDS=5\n", encoding="utf-8")
+    with pytest.raises(ValidationError):
+        Settings()
