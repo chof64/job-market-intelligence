@@ -1,5 +1,6 @@
 """Entry intent router and workflow execution helper."""
 
+import asyncio
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -22,24 +23,31 @@ async def run_chat_turn(
     *,
     message: str,
     thread_id: str | None = None,
-    max_tool_steps: int = 5,
+    max_tool_steps: int = 3,
+    turn_timeout_seconds: float | None = 55.0,
 ) -> ChatResponse:
     """Invoke the routed workflow for one user turn and return a validated response."""
     workflow = route_intent(message)
     resolved_thread_id = thread_id or str(uuid4())
 
-    result = await graph.ainvoke(
-        {
-            "messages": [HumanMessage(content=message)],
-            "thread_id": resolved_thread_id,
-            "tool_step_count": 0,
-            "max_tool_steps": max_tool_steps,
-            "assistant_reply": "",
-            "blocks": [],
-            "next_prompts": [],
-            "tools_used": [],
-        },
-        config={"configurable": {"thread_id": resolved_thread_id}},
+    # Worst case is (max_tool_steps + 1) LLM calls; the turn timeout hard-caps
+    # the total so the server never keeps spending past the client's deadline.
+    # A None timeout disables the cap (for tests and offline tooling).
+    result = await asyncio.wait_for(
+        graph.ainvoke(
+            {
+                "messages": [HumanMessage(content=message)],
+                "thread_id": resolved_thread_id,
+                "tool_step_count": 0,
+                "max_tool_steps": max_tool_steps,
+                "assistant_reply": "",
+                "blocks": [],
+                "next_prompts": [],
+                "tools_used": [],
+            },
+            config={"configurable": {"thread_id": resolved_thread_id}},
+        ),
+        timeout=turn_timeout_seconds,
     )
 
     blocks = _BLOCKS_ADAPTER.validate_python(result.get("blocks", []))

@@ -91,7 +91,7 @@ def create_agent_node(
 
     async def agent_node(state: GeneralState) -> dict[str, Any]:
         step_count = state.get("tool_step_count", 0)
-        max_steps = state.get("max_tool_steps", 5)
+        max_steps = state.get("max_tool_steps", 3)
         history = list(state.get("messages", []))
         prompt_messages: list[AnyMessage] = [SystemMessage(content=SYSTEM_PROMPT), *history]
 
@@ -144,9 +144,11 @@ def create_finalize_node() -> Callable[[GeneralState], Coroutine[Any, Any, dict[
             if isinstance(message, HumanMessage):
                 break
             if isinstance(message, AIMessage):
+                # Use only the latest AI message. Never scan back past tool
+                # results: an older preamble ("Let me check...") must not pose
+                # as the answer when the final completion is empty.
                 assistant_reply = _extract_text_content(message.content).strip()
-                if assistant_reply:
-                    break
+                break
 
         tools_used = _extract_current_turn_tools(messages)
         parsed = parse_assistant_response(assistant_reply or FALLBACK_REPLY)

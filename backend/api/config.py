@@ -17,8 +17,12 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.2
-    llm_timeout_seconds: float = 30.0
+    llm_timeout_seconds: float = 15.0
     llm_max_retries: int = 2
+    # Total budget for one chat turn, including every LLM call and tool step.
+    # Must stay under the frontend's 60s request timeout so slow turns surface
+    # the server's error instead of a client-side timeout nobody reads.
+    chat_turn_timeout_seconds: float = 55.0
 
     @property
     def cors_origin_list(self) -> list[str]:

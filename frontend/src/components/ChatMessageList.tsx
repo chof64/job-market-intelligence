@@ -93,6 +93,7 @@ export function ChatMessageList({
                 <AssistantBlocks
                   blocks={response?.blocks ?? []}
                   fallbackMessage={turn.content}
+                  disabled={isSending}
                   onSelectPrompt={onSelectPrompt}
                 />
               </div>

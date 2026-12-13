@@ -1,6 +1,10 @@
+import asyncio
+import inspect
 from collections.abc import Callable
 from typing import Any
 
+import pytest
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
@@ -9,7 +13,10 @@ from pytest import MonkeyPatch
 
 from api.config import Settings
 from api.main import create_app
+from api.routes.chat import chat_turn
 from providers.llm import get_chat_model
+from schemas.chat import ChatRequest
+from workflows.router import run_chat_turn
 
 
 class ApiFakeChatModel(BaseChatModel):
@@ -164,6 +171,78 @@ def test_get_chat_model_constructs_openai_client() -> None:
     assert model.model_name == "gpt-test"
     assert model.openai_api_base == "https://api.example.com/v1"
     assert secret_key not in repr(model)
+
+
+class SlowGraph:
+    """Graph stub that sleeps until cancelled, recording the cancellation."""
+
+    def __init__(self) -> None:
+        self.cancelled = False
+
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        _ = (args, kwargs)
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        raise AssertionError("SlowGraph should have been cancelled")
+
+
+def test_default_budgets_stay_under_frontend_timeout(monkeypatch: MonkeyPatch) -> None:
+    for var in ("LLM_TIMEOUT_SECONDS", "CHAT_TURN_TIMEOUT_SECONDS"):
+        monkeypatch.delenv(var, raising=False)
+    settings = Settings()
+    assert settings.llm_timeout_seconds == 15.0
+    assert settings.chat_turn_timeout_seconds == 55.0
+    # Must stay under the frontend CHAT_TIMEOUT_MS (60s) so slow turns surface
+    # the server's 504 instead of a client-side timeout.
+    assert settings.chat_turn_timeout_seconds < 60.0
+
+    signature = inspect.signature(run_chat_turn)
+    assert signature.parameters["max_tool_steps"].default == 3
+    assert signature.parameters["turn_timeout_seconds"].default == 55.0
+
+
+def test_chat_times_out_slow_turn_with_504(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "[REDACTED]")
+    app = create_app()
+    app.state.settings.chat_turn_timeout_seconds = 0.05
+    slow = SlowGraph()
+    app.state.general_graph = slow
+    client = TestClient(app)
+
+    response = client.post("/chat", json={"message": "Hello"})
+
+    assert response.status_code == 504
+    assert "timed out" in response.json()["detail"]
+    assert slow.cancelled
+
+
+def test_chat_cancels_turn_when_client_disconnects(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "[REDACTED]")
+    app = create_app()
+    slow = SlowGraph()
+    app.state.general_graph = slow
+
+    async def disconnected_receive() -> dict[str, Any]:
+        return {"type": "http.disconnect"}
+
+    scope: dict[str, Any] = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "POST",
+        "path": "/chat",
+        "headers": [],
+        "app": app,
+    }
+    request = Request(scope, disconnected_receive)
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(chat_turn(ChatRequest(message="Hello"), request))
+
+    assert exc_info.value.status_code == 499
+    assert slow.cancelled
 
 
 def test_chat_maps_upstream_error_to_502_without_leaking_key(monkeypatch: MonkeyPatch) -> None:
