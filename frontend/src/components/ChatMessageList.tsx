@@ -2,9 +2,9 @@ import { useEffect, useRef } from "react";
 import { Loader2, Wrench } from "lucide-react";
 
 import type { ChatResponse } from "@/api/chat";
+import { AssistantBlocks } from "@/components/AssistantBlocks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export interface ChatTurn {
   id: string;
@@ -90,7 +90,7 @@ export function ChatMessageList({
           const response = turn.response;
           return (
             <div key={turn.id} className="flex flex-col items-start gap-3">
-              <div className="w-full space-y-3 text-[15px] text-foreground">
+              <div className="w-full min-w-0 space-y-3 text-[15px] text-foreground">
                 {response && response.tools_used.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
@@ -105,44 +105,11 @@ export function ChatMessageList({
                   </div>
                 )}
 
-                <div className="leading-relaxed whitespace-pre-wrap break-words">
-                  {turn.content}
-                </div>
-
-                {response && response.ui_blocks.length > 0 && (
-                  <div className="space-y-3 pt-1">
-                    {response.ui_blocks.map((block, blockIndex) => (
-                      <Card
-                        key={`${turn.id}-block-${blockIndex}`}
-                        size="sm"
-                        className="rounded-2xl border border-transparent bg-secondary/70 ring-0 forced-colors:border-[CanvasText]"
-                      >
-                        {block.title && (
-                          <CardHeader>
-                            <CardTitle>{block.title}</CardTitle>
-                          </CardHeader>
-                        )}
-                        <CardContent>
-                          <dl className="grid gap-2.5 sm:grid-cols-2">
-                            {block.items.map((item, itemIndex) => (
-                              <div
-                                key={`${turn.id}-item-${blockIndex}-${itemIndex}`}
-                                className="rounded-xl bg-background/80 px-3.5 py-2.5"
-                              >
-                                <dt className="text-xs text-muted-foreground">
-                                  {item.label}
-                                </dt>
-                                <dd className="mt-0.5 text-sm font-medium text-foreground">
-                                  {item.value}
-                                </dd>
-                              </div>
-                            ))}
-                          </dl>
-                        </CardContent>
-                      </Card>
-                    ))}
-                  </div>
-                )}
+                <AssistantBlocks
+                  blocks={response?.blocks ?? []}
+                  fallbackMessage={turn.content}
+                  onSelectPrompt={onSelectPrompt}
+                />
 
                 {response && (
                   <details className="pt-0.5 text-xs text-muted-foreground">

@@ -14,6 +14,6 @@ class GeneralState(TypedDict, total=False):
     tool_step_count: int
     max_tool_steps: int
     assistant_reply: str
-    ui_blocks: list[dict[str, Any]]
+    blocks: list[dict[str, Any]]
     next_prompts: list[str]
     tools_used: list[str]

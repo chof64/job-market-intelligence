@@ -1,7 +1,5 @@
 """Node implementations for the general LangGraph workflow."""
 
-import asyncio
-import logging
 from collections.abc import Callable, Coroutine, Sequence
 from typing import Any
 
@@ -10,30 +8,17 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemM
 from langchain_core.tools import BaseTool
 from langgraph.prebuilt import ToolNode
 
-from schemas.chat import GeneralTurnMetadata
+from workflows.general.openui_prompt import OPENUI_SYSTEM_GUIDANCE
+from workflows.general.parser import FALLBACK_REPLY, parse_assistant_response
 from workflows.general.state import GeneralState
-
-logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
     "You are the Job Market Intelligence assistant running in an initial test release (v0.1). "
     "No job-posting database or external job feed is connected yet, so never invent or fabricate "
     "job counts, live job postings, or market statistics. "
     "Use your available tools whenever they help answer a question accurately, and respond clearly "
-    "and concisely in Markdown."
-)
-
-METADATA_SYSTEM_PROMPT = (
-    "Keep the chat text as the primary response. Decide whether an optional visual stat_grid "
-    "UI block genuinely improves scannability alongside the reply, and extract follow-up prompt "
-    "suggestions.\n"
-    "Rules:\n"
-    "1. Only emit a stat_grid in ui_blocks when structured visual cards clearly help scannability "
-    "(such as salary conversions, key numbers, timestamps, or status summaries) explicitly present "
-    "in the assistant reply or tool outputs—never invent numbers.\n"
-    "2. Return ui_blocks=[] whenever plain chat text is already sufficient.\n"
-    "3. Provide 2 to 3 concise, natural next_prompts relevant to the conversation and available "
-    "capabilities."
+    "and concisely.\n\n"
+    f"{OPENUI_SYSTEM_GUIDANCE}"
 )
 
 DEFAULT_NEXT_PROMPTS = [
@@ -74,13 +59,6 @@ def _extract_current_turn_tools(messages: Sequence[AnyMessage]) -> list[str]:
             seen.add(message.name)
             tools_used.append(message.name)
     return tools_used
-
-
-def _should_generate_ui(tools_used: Sequence[str], assistant_reply: str) -> bool:
-    """Decide whether a turn warrants an extra structured-UI/OpenUI pass."""
-    if tools_used:
-        return True
-    return "\n|" in assistant_reply or assistant_reply.lstrip().startswith("|")
 
 
 def _normalize_next_prompts(candidates: Sequence[str]) -> list[str]:
@@ -156,12 +134,8 @@ def create_tool_node(tools: Sequence[BaseTool]) -> ToolNode:
     return ToolNode(list(tools), handle_tool_errors=True)
 
 
-def create_finalize_node(
-    llm: BaseChatModel,
-    *,
-    metadata_timeout_seconds: float = 10.0,
-) -> Callable[[GeneralState], Coroutine[Any, Any, dict[str, Any]]]:
-    """Build the response finalizer extracting reply, UI blocks, and next prompts."""
+def create_finalize_node() -> Callable[[GeneralState], Coroutine[Any, Any, dict[str, Any]]]:
+    """Build the response finalizer extracting ordered blocks, reply text, and next prompts."""
 
     async def finalize_response(state: GeneralState) -> dict[str, Any]:
         messages = list(state.get("messages", []))
@@ -174,48 +148,13 @@ def create_finalize_node(
                 if assistant_reply:
                     break
 
-        if not assistant_reply:
-            assistant_reply = "I could not generate a response for that request. Please try again."
-
-        latest_user_message = ""
-        for message in reversed(messages):
-            if isinstance(message, HumanMessage):
-                latest_user_message = _extract_text_content(message.content).strip()
-                break
-
         tools_used = _extract_current_turn_tools(messages)
-
-        metadata = GeneralTurnMetadata()
-        if _should_generate_ui(tools_used, assistant_reply):
-            try:
-                structured_llm = llm.with_structured_output(GeneralTurnMetadata)
-                metadata_prompt = [
-                    SystemMessage(content=METADATA_SYSTEM_PROMPT),
-                    HumanMessage(
-                        content=(
-                            f"User message: {latest_user_message}\n"
-                            f"Tools used this turn: {', '.join(tools_used) if tools_used else 'none'}\n"
-                            f"Assistant reply:\n{assistant_reply}"
-                        )
-                    ),
-                ]
-                parsed = await asyncio.wait_for(
-                    structured_llm.ainvoke(metadata_prompt),
-                    timeout=metadata_timeout_seconds,
-                )
-                if isinstance(parsed, GeneralTurnMetadata):
-                    metadata = parsed
-                elif isinstance(parsed, dict):
-                    metadata = GeneralTurnMetadata.model_validate(parsed)
-            except Exception as exc:  # noqa: BLE001 - intentional fallback on timeout or unsupported schema output
-                logger.warning("Structured metadata fallback triggered: %s", type(exc).__name__)
-
-        valid_blocks = [block.model_dump() for block in metadata.ui_blocks if block.items]
-        next_prompts = _normalize_next_prompts(metadata.next_prompts)
+        parsed = parse_assistant_response(assistant_reply or FALLBACK_REPLY)
+        next_prompts = _normalize_next_prompts(parsed.next_prompts)
 
         return {
-            "assistant_reply": assistant_reply,
-            "ui_blocks": valid_blocks,
+            "assistant_reply": parsed.message,
+            "blocks": [block.model_dump() for block in parsed.blocks],
             "next_prompts": next_prompts,
             "tools_used": tools_used,
         }

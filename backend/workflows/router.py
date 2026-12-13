@@ -4,8 +4,11 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from langchain_core.messages import HumanMessage
+from pydantic import TypeAdapter
 
-from schemas.chat import ChatResponse, UIBlock
+from schemas.chat import ChatResponse, ResponseBlock
+
+_BLOCKS_ADAPTER = TypeAdapter(list[ResponseBlock])
 
 
 def route_intent(message: str) -> Literal["general"]:
@@ -32,20 +35,20 @@ async def run_chat_turn(
             "tool_step_count": 0,
             "max_tool_steps": max_tool_steps,
             "assistant_reply": "",
-            "ui_blocks": [],
+            "blocks": [],
             "next_prompts": [],
             "tools_used": [],
         },
         config={"configurable": {"thread_id": resolved_thread_id}},
     )
 
-    ui_blocks = [UIBlock.model_validate(block) for block in result.get("ui_blocks", [])]
+    blocks = _BLOCKS_ADAPTER.validate_python(result.get("blocks", []))
     return ChatResponse(
         thread_id=resolved_thread_id,
         workflow=workflow,
         status="completed",
         message=result.get("assistant_reply", ""),
-        ui_blocks=ui_blocks,
+        blocks=blocks,
         next_prompts=list(result.get("next_prompts", [])),
         tools_used=list(result.get("tools_used", [])),
     )

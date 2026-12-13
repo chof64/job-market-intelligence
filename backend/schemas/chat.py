@@ -1,6 +1,6 @@
 """Pydantic schemas for the v0.1 general chat workflow and API."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -30,26 +30,21 @@ class ChatRequest(BaseModel):
         return stripped or None
 
 
-class UIStatItem(BaseModel):
-    """Single key-value metric item rendered inside a stat_grid UI block."""
+class MarkdownBlock(BaseModel):
+    """Formatted Markdown narrative segment."""
 
-    label: str
-    value: str
-
-
-class UIBlock(BaseModel):
-    """Structured UI hint rendered alongside an assistant chat reply."""
-
-    type: Literal["stat_grid"] = "stat_grid"
-    title: str | None = None
-    items: list[UIStatItem] = Field(default_factory=list)
+    type: Literal["markdown"] = "markdown"
+    content: str
 
 
-class GeneralTurnMetadata(BaseModel):
-    """Structured metadata extracted at the end of a general chat turn."""
+class OpenUIBlock(BaseModel):
+    """OpenUI Lang visual component block rendered with @openuidev/react-lang."""
 
-    ui_blocks: list[UIBlock] = Field(default_factory=list)
-    next_prompts: list[str] = Field(default_factory=list)
+    type: Literal["openui"] = "openui"
+    content: str
+
+
+ResponseBlock = Annotated[MarkdownBlock | OpenUIBlock, Field(discriminator="type")]
 
 
 class ChatResponse(BaseModel):
@@ -59,6 +54,6 @@ class ChatResponse(BaseModel):
     workflow: Literal["general"] = "general"
     status: Literal["completed"] = "completed"
     message: str
-    ui_blocks: list[UIBlock] = Field(default_factory=list)
+    blocks: list[ResponseBlock] = Field(default_factory=list)
     next_prompts: list[str] = Field(default_factory=list)
     tools_used: list[str] = Field(default_factory=list)
