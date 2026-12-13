@@ -158,7 +158,7 @@ def test_unclosed_fences_and_empty_or_prompts_only_fallback() -> None:
 def test_bare_card_openui_with_next_prompts_extracts_readable_message() -> None:
     raw = (
         "root = Card([hdr, intro, step])\n"
-        'hdr = CardHeader("Market \"Snapshot\"", "Hourly & annual rates")\n'
+        'hdr = CardHeader("Market "Snapshot"", "Hourly & annual rates")\n'
         'intro = TextContent("Line 1.\\nLine 2 with \\"quotes\\".")\n'
         'step = Steps([StepsItem("Check rate", "Confirm weekly hours")])\n\n'
         "```next_prompts\n"
@@ -195,13 +195,7 @@ def test_bare_card_preceded_by_leading_prose_splits_blocks() -> None:
 
 
 def test_fenced_markdown_containing_bare_card_stays_markdown() -> None:
-    raw = (
-        "Example OpenUI snippet:\n\n"
-        "```markdown\n"
-        "root = Card([t])\n"
-        't = TextContent("Sample")\n'
-        "```"
-    )
+    raw = 'Example OpenUI snippet:\n\n```markdown\nroot = Card([t])\nt = TextContent("Sample")\n```'
     parsed = parse_assistant_response(raw)
 
     assert len(parsed.blocks) == 1
