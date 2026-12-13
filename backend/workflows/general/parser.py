@@ -12,6 +12,10 @@ _OPEN_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(.*)$")
 _ROOT_STATEMENT_RE = re.compile(r"(?m)^\s*root\s*=")
 _BARE_OPENUI_RE = re.compile(r"^\s*root\s*=\s*(?:Stack|Card)\s*\(")
 _LIST_PREFIX_RE = re.compile(r"^(?:[-*•]+|\d+[.)])\s+")
+_TEXT_CALL_RE = re.compile(
+    r"(?<![.\w@])(CardHeader|InlineHeader|TextContent|MarkDownRenderer|Callout|StepsItem|ListItem)\s*\("
+)
+_ESCAPE_MAP = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "'": "'", "\\": "\\"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +34,119 @@ def _is_closing_fence(line: str, fence_char: str, min_len: int) -> bool:
         return False
     stripped = line.strip(" \t")
     return len(stripped) >= min_len and set(stripped) == {fence_char}
+
+
+def _match_open_fence(line: str) -> tuple[str, str, int] | None:
+    """Parse a CommonMark opening fence into (lowercase_tag, fence_char, fence_len)."""
+    match = _OPEN_FENCE_RE.match(line)
+    if not match:
+        return None
+    fence = match.group(1)
+    info = match.group(2).strip()
+    fence_char = fence[0]
+    # Per CommonMark, backtick code spans on a single line are not fenced blocks.
+    if fence_char == "`" and "`" in info:
+        return None
+    tag = info.split(None, 1)[0].casefold() if info else ""
+    return tag, fence_char, len(fence)
+
+
+def _decode_string_literal(raw_literal: str) -> str:
+    """Decode a double-quoted OpenUI string literal."""
+    stripped = raw_literal.strip()
+    if len(stripped) < 2 or not (stripped.startswith('"') and stripped.endswith('"')):
+        return ""
+    try:
+        decoded = json.loads(stripped, strict=False)
+        return decoded.strip() if isinstance(decoded, str) else ""
+    except json.JSONDecodeError:
+        return re.sub(
+            r"\\(.)", lambda m: _ESCAPE_MAP.get(m.group(1), m.group(1)), stripped[1:-1]
+        ).strip()
+
+
+def _scan_string_end(text: str, start: int) -> int:
+    """Return the index immediately after a double-quoted string on a single line."""
+    idx = start + 1
+    length = len(text)
+    while idx < length:
+        if text[idx] == "\\":
+            idx += 2
+            continue
+        if text[idx] == '"':
+            return idx + 1
+        idx += 1
+    return length
+
+
+def _parse_call_args(line: str, open_paren: int) -> tuple[list[str], int] | None:
+    """Extract top-level string positional args inside `(...)` on a single line."""
+    args: list[str] = []
+    start = open_paren + 1
+    depth = 1
+    idx = start
+    length = len(line)
+
+    while idx < length and depth > 0:
+        ch = line[idx]
+        if ch == '"':
+            idx = _scan_string_end(line, idx)
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                args.append(_decode_string_literal(line[start:idx]))
+                return args, idx + 1
+        elif ch == "," and depth == 1:
+            args.append(_decode_string_literal(line[start:idx]))
+            start = idx + 1
+        idx += 1
+
+    return None
+
+
+def _format_component_text(name: str, args: list[str]) -> str:
+    """Format a recognized OpenUI text/header component call as readable Markdown."""
+    arg0 = args[0] if len(args) > 0 else ""
+    arg1 = args[1] if len(args) > 1 else ""
+    arg2 = args[2] if len(args) > 2 else ""
+
+    if name in ("CardHeader", "InlineHeader"):
+        return f"**{arg0}** — {arg1}" if arg0 and arg1 else (f"**{arg0}**" if arg0 else arg1)
+    if name in ("TextContent", "MarkDownRenderer"):
+        return arg0
+    if name == "Callout":
+        return f"**{arg1}**: {arg2}" if arg1 and arg2 else (f"**{arg1}**" if arg1 else arg2)
+    if name in ("StepsItem", "ListItem"):
+        return f"- **{arg0}** — {arg1}" if arg0 and arg1 else (f"- **{arg0}**" if arg0 else "")
+    return ""
+
+
+def _extract_openui_fallback_text(code: str) -> str:
+    """Extract ordered readable Markdown text from OpenUI text/header components."""
+    parts: list[str] = []
+    for line in code.splitlines():
+        idx = 0
+        length = len(line)
+        while idx < length:
+            if line[idx] == '"':
+                idx = _scan_string_end(line, idx)
+                continue
+            match = _TEXT_CALL_RE.match(line, idx)
+            if match:
+                parsed = _parse_call_args(line, match.end() - 1)
+                if parsed is None:
+                    break
+                args, next_idx = parsed
+                formatted = _format_component_text(match.group(1), args)
+                if formatted:
+                    parts.append(formatted)
+                idx = next_idx
+                continue
+            idx += 1
+    return "\n\n".join(parts)
 
 
 def _extract_next_prompts(body: str) -> list[str]:
@@ -101,6 +218,18 @@ def parse_assistant_response(raw_text: str) -> ParsedAssistantResponse:
         extracted_prompts.extend(_extract_next_prompts(body))
 
     for line in normalized_text.split("\n"):
+        if fence_kind == "bare_openui":
+            open_fence = _match_open_fence(line)
+            if open_fence and open_fence[0] in ("next_prompts", "next-prompts"):
+                finish_openui_fence()
+                fence_kind = "next_prompts"
+                fence_char = open_fence[1]
+                fence_len = open_fence[2]
+                fence_lines = []
+            else:
+                fence_lines.append(line)
+            continue
+
         if fence_kind is not None:
             if _is_closing_fence(line, fence_char, fence_len):
                 if fence_kind == "markdown_code":
@@ -117,39 +246,41 @@ def parse_assistant_response(raw_text: str) -> ParsedAssistantResponse:
                     fence_lines.append(line)
             continue
 
-        match = _OPEN_FENCE_RE.match(line)
-        if match:
-            fence = match.group(1)
-            info = match.group(2).strip()
-            candidate_char = fence[0]
-            # Per CommonMark, backtick code spans on a single line are not fenced blocks.
-            if not (candidate_char == "`" and "`" in info):
-                tag = info.split(None, 1)[0].casefold() if info else ""
-                if tag in ("openui", "openui-lang"):
-                    flush_markdown()
-                    fence_kind = "openui"
-                    fence_char = candidate_char
-                    fence_len = len(fence)
-                    fence_lines = []
-                    saw_openui_fence = True
-                    continue
-                if tag in ("next_prompts", "next-prompts"):
-                    flush_markdown()
-                    fence_kind = "next_prompts"
-                    fence_char = candidate_char
-                    fence_len = len(fence)
-                    fence_lines = []
-                    continue
-
-                markdown_lines.append(line)
-                fence_kind = "markdown_code"
+        open_fence = _match_open_fence(line)
+        if open_fence:
+            tag, candidate_char, candidate_len = open_fence
+            if tag in ("openui", "openui-lang"):
+                flush_markdown()
+                fence_kind = "openui"
                 fence_char = candidate_char
-                fence_len = len(fence)
+                fence_len = candidate_len
+                fence_lines = []
+                saw_openui_fence = True
                 continue
+            if tag in ("next_prompts", "next-prompts"):
+                flush_markdown()
+                fence_kind = "next_prompts"
+                fence_char = candidate_char
+                fence_len = candidate_len
+                fence_lines = []
+                continue
+
+            markdown_lines.append(line)
+            fence_kind = "markdown_code"
+            fence_char = candidate_char
+            fence_len = candidate_len
+            continue
+
+        if not saw_openui_fence and _BARE_OPENUI_RE.match(line):
+            flush_markdown()
+            fence_kind = "bare_openui"
+            fence_lines = [line]
+            saw_openui_fence = True
+            continue
 
         markdown_lines.append(line)
 
-    if fence_kind == "openui":
+    if fence_kind in ("openui", "bare_openui"):
         finish_openui_fence()
     elif fence_kind == "next_prompts":
         finish_prompts_fence()
@@ -171,14 +302,6 @@ def parse_assistant_response(raw_text: str) -> ParsedAssistantResponse:
         else:
             merged_blocks.append(OpenUIBlock(content=stripped))
 
-    if (
-        not saw_openui_fence
-        and len(merged_blocks) == 1
-        and isinstance(merged_blocks[0], MarkdownBlock)
-        and _BARE_OPENUI_RE.match(merged_blocks[0].content)
-    ):
-        merged_blocks = [OpenUIBlock(content=merged_blocks[0].content)]
-
     if not merged_blocks:
         return ParsedAssistantResponse(
             blocks=[MarkdownBlock(content=FALLBACK_REPLY)],
@@ -187,7 +310,16 @@ def parse_assistant_response(raw_text: str) -> ParsedAssistantResponse:
         )
 
     markdown_parts = [block.content for block in merged_blocks if isinstance(block, MarkdownBlock)]
-    message = "\n\n".join(markdown_parts) if markdown_parts else merged_blocks[0].content
+    if markdown_parts:
+        message = "\n\n".join(markdown_parts)
+    else:
+        fallback_parts = [
+            extracted
+            for block in merged_blocks
+            if isinstance(block, OpenUIBlock)
+            and (extracted := _extract_openui_fallback_text(block.content))
+        ]
+        message = "\n\n".join(fallback_parts)
 
     return ParsedAssistantResponse(
         blocks=merged_blocks,

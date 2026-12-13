@@ -98,16 +98,16 @@ export function ChatMessageList({
               </div>
 
               {isLatestAssistant && response && response.next_prompts.length > 0 && (
-                <div className="flex flex-wrap gap-2 pt-0.5">
+                <div className="flex flex-wrap gap-2.5 pt-3">
                   {response.next_prompts.map((prompt) => (
                     <Button
                       key={prompt}
                       type="button"
                       variant="secondary"
-                      size="sm"
+                      size="default"
                       disabled={isSending}
                       onClick={() => onSelectPrompt(prompt)}
-                      className="h-auto rounded-full px-3.5 py-1.5 text-xs font-normal whitespace-normal text-left text-secondary-foreground/85 hover:text-secondary-foreground"
+                      className="h-auto rounded-full px-4 py-2 text-sm font-normal whitespace-normal text-left text-secondary-foreground/85 hover:text-secondary-foreground"
                     >
                       {prompt}
                     </Button>
