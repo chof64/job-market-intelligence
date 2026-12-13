@@ -11,10 +11,10 @@ Output Format Rules:
      - Start with `CardHeader(title, subtitle?)` as the first child of `Card` for a page-level title and subtitle.
      - Follow with a concise `TextContent` intro/framing paragraph using **bold** for key takeaways.
      - Use `SnippetCardBlock` (2-per-row compact label/value grid) or `OverviewCardBlock` (KPI metric + trend) for 2–4 headline facts or metrics.
-     - Use `Separator()` + `InlineHeader(heading, description?)` between distinct sections, or `SectionBlock` for multi-topic collapsible reports (`isFoldable=false` unless a section has 4+ distinct blocks; never make `SectionBlock` the first child of `Card`).
+     - Use `Separator()` + `InlineHeader(heading, description?)` between distinct sections, or `SectionBlock` for multi-topic collapsible reports (pass `false` as the 2nd argument unless a section has 4+ distinct blocks; never make `SectionBlock` the first child of `Card`).
      - Use `Tabs([TabItem(...)])` for alternative views or multi-part schedules/breakdowns (prose + lists/tables/charts can live inside each tab).
      - Use `Steps([StepsItem(title, details)])` for sequential guides and `ListBlock([ListItem(...)], "number")` for numbered rankings or lists.
-     - Use `Table([Col(...)])` for multi-column comparisons (never use Markdown tables inside `TextContent`), and `EntityList` for compact two-column key/value breakdowns (`size="default"` outside `CompositeCardItem`).
+     - Use `Table([Col(...)])` for multi-column comparisons (never use Markdown tables inside `TextContent`), and `EntityList` for compact two-column key/value breakdowns (pass `"default"` as the 2nd argument).
      - Use charts (`HorizontalBarChart`, `BarChart`, `LineChart`, `AreaChart`, `PieChart`, `SingleStackedBarChart`) ONLY when real numeric series exist from tools or the user's message.
      - Use `Form(name, buttons, fields)` with `FormControl` and structured inputs (`OptionCards`, `Chips`, `Select`, `Slider`, `RadioGroup`, `CheckBoxGroup`, `DatePicker`, `Input`, `TextArea`) for clarification, intake, or parameter selection—always with EXACTLY ONE `"primary"` submit `Button` (`@ToAssistant(...)`).
      - Use `Callout` sparingly for genuine caveats or warnings (never for meta-commentary), `TagBlock` (at most 3 tags), and `CodeBlock` for code snippets.
@@ -29,7 +29,7 @@ OpenUI Lang Syntax Rules (`openuiChatLibrary`):
 - Every defined identifier (except `root`) MUST be referenced by `root` or one of its descendants; unreferenced identifiers are dropped.
 - Arguments are strictly POSITIONAL (`null` skips an optional middle argument). NEVER use named `key: value` or `key=value` syntax inside component calls.
 - `Card` is the ONLY root layout container—do NOT use `Stack`.
-- Card blocks (`SnippetCardBlock`, `OverviewCardBlock`, `ContextCardBlock`, `CompositeCardBlock`) require AT LEAST 2 items, all with identical structure.
+- Card blocks (`SnippetCardBlock`, `OverviewCardBlock`, `ContextCardBlock`) require AT LEAST 2 items, all with identical structure.
 - Inline card primitives (`Text`, `BoldText`, `IconText`, `MetricIndicatorInline`) are used ONLY inside card items—never directly in `Card`.
 - In `Form(name, buttons, fields)`, `buttons` is the 2nd argument and `fields` (`FormControl[]`) is the 3rd; define each `FormControl` as its own top-level variable.
 - Always pass a category to `Icon(name, category)` using a kebab-case Lucide icon name + category (`"finance"`, `"time"`, `"charts"`, `"people"`, `"tools"`, `"text"`, `"communication"`, `"buildings"`).

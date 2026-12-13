@@ -51,9 +51,22 @@ export function canRenderOpenUI(code: string): boolean {
       return false;
     }
 
-    const excessArgsErrors = parsed.meta.errors.filter((err) => err.code === "excess-args");
-    if (excessArgsErrors.length > 0 && excessArgsErrors.length >= children.length) {
-      return false;
+    if (parsed.meta.unresolved.length > 0) {
+      const excessArgStatements = new Set(
+        parsed.meta.errors
+          .filter((err) => err.code === "excess-args" && err.statementId)
+          .map((err) => err.statementId),
+      );
+      const allRootChildrenCorrupted = children.every((child) => {
+        if (!isPlainRecord(child)) {
+          return false;
+        }
+        const statementId = typeof child.statementId === "string" ? child.statementId : "root";
+        return excessArgStatements.has(statementId);
+      });
+      if (allRootChildrenCorrupted) {
+        return false;
+      }
     }
 
     return true;
@@ -90,7 +103,13 @@ function formatScalarValue(value: unknown): string | null {
     return String(value);
   }
   if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+    if (Number.isNaN(value.getTime())) {
+      return null;
+    }
+    const year = value.getFullYear();
+    const month = String(value.getMonth() + 1).padStart(2, "0");
+    const day = String(value.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
   }
   return null;
 }

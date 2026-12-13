@@ -207,3 +207,25 @@ def test_fenced_markdown_containing_bare_card_stays_markdown() -> None:
     assert len(parsed.blocks) == 1
     assert isinstance(parsed.blocks[0], MarkdownBlock)
     assert "root = Card([t])" in parsed.blocks[0].content
+
+
+def test_unclosed_quote_or_paren_does_not_drop_subsequent_fallback_lines() -> None:
+    unclosed_quote = (
+        "root = Card([hdr, body])\n"
+        'hdr = CardHeader("Broken unclosed\n'
+        'body = TextContent("Annual pay is $135,200.")'
+    )
+    parsed_quote = parse_assistant_response(unclosed_quote)
+    assert len(parsed_quote.blocks) == 1
+    assert isinstance(parsed_quote.blocks[0], OpenUIBlock)
+    assert parsed_quote.message == "Annual pay is $135,200."
+
+    unclosed_paren = (
+        "root = Card([hdr, body])\n"
+        'hdr = CardHeader("Missing close"\n'
+        'body = TextContent("Still extracted cleanly.")'
+    )
+    parsed_paren = parse_assistant_response(unclosed_paren)
+    assert len(parsed_paren.blocks) == 1
+    assert isinstance(parsed_paren.blocks[0], OpenUIBlock)
+    assert parsed_paren.message == "Still extracted cleanly."

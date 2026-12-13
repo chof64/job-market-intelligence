@@ -12,18 +12,10 @@ _OPEN_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(.*)$")
 _ROOT_STATEMENT_RE = re.compile(r"(?m)^\s*root\s*=")
 _BARE_OPENUI_RE = re.compile(r"^\s*root\s*=\s*(?:Stack|Card)\s*\(")
 _LIST_PREFIX_RE = re.compile(r"^(?:[-*•]+|\d+[.)])\s+")
-_STRING_ASSIGN_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("(?:\\.|[^"\\])*")\s*$')
-_TEXT_COMPONENTS = frozenset(
-    {
-        "CardHeader",
-        "InlineHeader",
-        "TextContent",
-        "MarkDownRenderer",
-        "Callout",
-        "StepsItem",
-        "ListItem",
-    }
+_TEXT_CALL_RE = re.compile(
+    r"(?<![.\w@])(CardHeader|InlineHeader|TextContent|MarkDownRenderer|Callout|StepsItem|ListItem)\s*\("
 )
+_ESCAPE_MAP = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "'": "'", "\\": "\\"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,169 +51,101 @@ def _match_open_fence(line: str) -> tuple[str, str, int] | None:
     return tag, fence_char, len(fence)
 
 
-def _decode_string_literal(raw_literal: str) -> str | None:
-    """Decode a double-quoted OpenUI string literal, returning None for non-strings."""
+def _decode_string_literal(raw_literal: str) -> str:
+    """Decode a double-quoted OpenUI string literal."""
     stripped = raw_literal.strip()
     if len(stripped) < 2 or not (stripped.startswith('"') and stripped.endswith('"')):
-        return None
+        return ""
     try:
         decoded = json.loads(stripped, strict=False)
+        return decoded.strip() if isinstance(decoded, str) else ""
     except json.JSONDecodeError:
-        inner = stripped[1:-1]
-        return (
-            inner.replace('\\"', '"')
-            .replace("\\n", "\n")
-            .replace("\\t", "\t")
-            .replace("\\'", "'")
-            .replace("\\\\", "\\")
-        )
-    return decoded if isinstance(decoded, str) else None
+        return re.sub(
+            r"\\(.)", lambda m: _ESCAPE_MAP.get(m.group(1), m.group(1)), stripped[1:-1]
+        ).strip()
 
 
 def _scan_string_end(text: str, start: int) -> int:
-    """Return the index immediately after a double-quoted string starting at `start`."""
+    """Return the index immediately after a double-quoted string on a single line."""
     idx = start + 1
     length = len(text)
     while idx < length:
-        ch = text[idx]
-        if ch == "\\":
+        if text[idx] == "\\":
             idx += 2
             continue
-        if ch == '"':
+        if text[idx] == '"':
             return idx + 1
         idx += 1
     return length
 
 
-def _split_call_args(arg_text: str) -> list[str]:
-    """Split a top-level comma-separated OpenUI argument list respecting strings and nesting."""
+def _parse_call_args(line: str, open_paren: int) -> tuple[list[str], int] | None:
+    """Extract top-level string positional args inside `(...)` on a single line."""
     args: list[str] = []
-    start = 0
-    depth = 0
-    idx = 0
-    length = len(arg_text)
+    start = open_paren + 1
+    depth = 1
+    idx = start
+    length = len(line)
 
-    while idx < length:
-        ch = arg_text[idx]
+    while idx < length and depth > 0:
+        ch = line[idx]
         if ch == '"':
-            idx = _scan_string_end(arg_text, idx)
+            idx = _scan_string_end(line, idx)
             continue
         if ch in "([{":
             depth += 1
-        elif ch in ")]}" and depth > 0:
+        elif ch in ")]}":
             depth -= 1
-        elif ch == "," and depth == 0:
-            args.append(arg_text[start:idx].strip())
+            if depth == 0:
+                args.append(_decode_string_literal(line[start:idx]))
+                return args, idx + 1
+        elif ch == "," and depth == 1:
+            args.append(_decode_string_literal(line[start:idx]))
             start = idx + 1
         idx += 1
 
-    tail = arg_text[start:].strip()
-    if tail or args:
-        args.append(tail)
-    return args
+    return None
 
 
-def _resolve_string_arg(args: list[str], index: int, string_vars: dict[str, str]) -> str:
-    """Resolve an argument at `index` from a string literal or top-level string variable."""
-    if index >= len(args):
-        return ""
-    raw = args[index].strip()
-    if not raw or raw == "null":
-        return ""
-    decoded = _decode_string_literal(raw)
-    if decoded is not None:
-        return decoded.strip()
-    if raw in string_vars:
-        return string_vars[raw].strip()
-    return ""
-
-
-def _format_component_text(name: str, args: list[str], string_vars: dict[str, str]) -> str:
+def _format_component_text(name: str, args: list[str]) -> str:
     """Format a recognized OpenUI text/header component call as readable Markdown."""
+    arg0 = args[0] if len(args) > 0 else ""
+    arg1 = args[1] if len(args) > 1 else ""
+    arg2 = args[2] if len(args) > 2 else ""
+
     if name in ("CardHeader", "InlineHeader"):
-        title = _resolve_string_arg(args, 0, string_vars)
-        subtitle = _resolve_string_arg(args, 1, string_vars)
-        if title and subtitle:
-            return f"**{title}** — {subtitle}"
-        return f"**{title}**" if title else subtitle
-
+        return f"**{arg0}** — {arg1}" if arg0 and arg1 else (f"**{arg0}**" if arg0 else arg1)
     if name in ("TextContent", "MarkDownRenderer"):
-        return _resolve_string_arg(args, 0, string_vars)
-
+        return arg0
     if name == "Callout":
-        title = _resolve_string_arg(args, 1, string_vars)
-        description = _resolve_string_arg(args, 2, string_vars)
-        if title and description:
-            return f"**{title}**: {description}"
-        return f"**{title}**" if title else description
-
+        return f"**{arg1}**: {arg2}" if arg1 and arg2 else (f"**{arg1}**" if arg1 else arg2)
     if name in ("StepsItem", "ListItem"):
-        title = _resolve_string_arg(args, 0, string_vars)
-        details = _resolve_string_arg(args, 1, string_vars)
-        if title and details:
-            return f"- **{title}** — {details}"
-        return f"- **{title}**" if title else ""
-
+        return f"- **{arg0}** — {arg1}" if arg0 and arg1 else (f"- **{arg0}**" if arg0 else "")
     return ""
 
 
 def _extract_openui_fallback_text(code: str) -> str:
     """Extract ordered readable Markdown text from OpenUI text/header components."""
-    string_vars: dict[str, str] = {}
-    for line in code.splitlines():
-        assign_match = _STRING_ASSIGN_RE.match(line.strip())
-        if assign_match:
-            decoded = _decode_string_literal(assign_match.group(2))
-            if decoded is not None:
-                string_vars[assign_match.group(1)] = decoded
-
     parts: list[str] = []
-    idx = 0
-    length = len(code)
-
-    while idx < length:
-        ch = code[idx]
-        if ch == '"':
-            idx = _scan_string_end(code, idx)
-            continue
-
-        if ch.isalpha() or ch == "_":
-            prev_ch = code[idx - 1] if idx > 0 else ""
-            name_start = idx
-            while idx < length and (code[idx].isalnum() or code[idx] == "_"):
-                idx += 1
-            name = code[name_start:idx]
-
-            if prev_ch not in (".", "@") and not prev_ch.isalnum() and prev_ch != "_":
-                paren_idx = idx
-                while paren_idx < length and code[paren_idx] in " \t":
-                    paren_idx += 1
-                if name in _TEXT_COMPONENTS and paren_idx < length and code[paren_idx] == "(":
-                    cursor = paren_idx + 1
-                    depth = 1
-                    while cursor < length and depth > 0:
-                        c = code[cursor]
-                        if c == '"':
-                            cursor = _scan_string_end(code, cursor)
-                            continue
-                        if c == "(":
-                            depth += 1
-                        elif c == ")":
-                            depth -= 1
-                        cursor += 1
-                    if depth == 0:
-                        args_slice = code[paren_idx + 1 : cursor - 1]
-                        formatted = _format_component_text(
-                            name, _split_call_args(args_slice), string_vars
-                        )
-                        if formatted:
-                            parts.append(formatted)
-                        idx = cursor
-                        continue
-            continue
-
-        idx += 1
-
+    for line in code.splitlines():
+        idx = 0
+        length = len(line)
+        while idx < length:
+            if line[idx] == '"':
+                idx = _scan_string_end(line, idx)
+                continue
+            match = _TEXT_CALL_RE.match(line, idx)
+            if match:
+                parsed = _parse_call_args(line, match.end() - 1)
+                if parsed is None:
+                    break
+                args, next_idx = parsed
+                formatted = _format_component_text(match.group(1), args)
+                if formatted:
+                    parts.append(formatted)
+                idx = next_idx
+                continue
+            idx += 1
     return "\n\n".join(parts)
 
 

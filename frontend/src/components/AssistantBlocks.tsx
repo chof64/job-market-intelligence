@@ -61,17 +61,15 @@ function OpenUIBlockView({
   }, []);
 
   if (!isValid) {
-    if (!showFallback) {
-      return null;
-    }
-
-    const trimmedFallback = fallbackMessage.trim();
-    if (trimmedFallback && !RAW_OPENUI_ROOT_RE.test(trimmedFallback)) {
-      return (
-        <div className="w-full min-w-0">
-          <TextContentWrapper textMarkdown={trimmedFallback} variant="clear" />
-        </div>
-      );
+    if (showFallback) {
+      const trimmedFallback = fallbackMessage.trim();
+      if (trimmedFallback && !RAW_OPENUI_ROOT_RE.test(trimmedFallback)) {
+        return (
+          <div className="w-full min-w-0">
+            <TextContentWrapper textMarkdown={trimmedFallback} variant="clear" />
+          </div>
+        );
+      }
     }
 
     return (
