@@ -17,6 +17,9 @@ def create_pool(
         max_size=max_size,
         timeout=timeout,
         open=False,
+        # Server-side prepares break on transaction-mode poolers (e.g. Supabase
+        # pooler URLs), where each query can land on another server connection.
+        kwargs={"prepare_threshold": 0},
     )
 
 
