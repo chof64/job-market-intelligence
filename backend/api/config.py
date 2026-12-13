@@ -1,30 +1,20 @@
 import difflib
 import os
-from pathlib import Path
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Env prefixes owned by this app. Unknown vars under these prefixes are treated
-# as typos (e.g. LLM_TIMEOU_SECONDS) and fail fast instead of being ignored.
+# Env prefixes owned by this app. Vars under these prefixes that look like
+# typos of known settings fail fast instead of being silently ignored.
 _TYPO_PREFIXES = ("LLM_", "CORS_")
 
 
-def _dotenv_keys(env_file: str = ".env") -> set[str]:
-    """Return uppercased KEY names declared in the dotenv file, if readable."""
-    try:
-        text = Path(env_file).read_text(encoding="utf-8")
-    except OSError:
-        return set()
-    keys: set[str] = set()
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key = stripped.split("=", 1)[0].strip().strip("'\"")
-        if key:
-            keys.add(key.upper())
-    return keys
+def _strip_typo_prefix(key: str) -> str:
+    """Return key without its app prefix, for typo similarity comparison."""
+    for prefix in _TYPO_PREFIXES:
+        if key.startswith(prefix):
+            return key[len(prefix) :]
+    return key
 
 
 class Settings(BaseSettings):
@@ -49,21 +39,31 @@ class Settings(BaseSettings):
     @model_validator(mode="before")
     @classmethod
     def _reject_unknown_prefixed_vars(cls, data: object) -> object:
-        """Fail fast on likely-typo env vars like LLM_TIMEOU_SECONDS.
+        """Fail fast on env vars that look like typos, e.g. LLM_TIMEOU_SECONDS.
 
-        pydantic-settings only reads known fields, so a typo'd env var would
-        otherwise be silently ignored and the default used instead.
+        The environment source only reads known fields, so a typo'd env var
+        would otherwise be silently ignored and the default used instead.
+        (Typos inside the .env file are already rejected by extra="forbid".)
+        Vars with no close match to a known setting are left alone so foreign
+        LLM_*/CORS_* vars from other tools don't block startup.
         """
         known = {name.upper() for name in cls.model_fields}
-        candidates = {k.upper() for k in os.environ} | _dotenv_keys()
+        # Compare the part after the shared prefix: the prefix itself inflates
+        # similarity scores (LLM_FOO looks like LLM_MODEL) and causes false hits.
+        suffixed = {_strip_typo_prefix(name): name for name in sorted(known)}
         unknown = sorted(
-            key for key in candidates if key.startswith(_TYPO_PREFIXES) and key not in known
+            key
+            for key in {k.upper() for k in os.environ}
+            if key.startswith(_TYPO_PREFIXES) and key not in known
         )
-        if unknown:
-            hints: list[str] = []
-            for key in unknown:
-                match = difflib.get_close_matches(key, sorted(known), n=1, cutoff=0.6)
-                hints.append(f"{key} (did you mean {match[0]}?)" if match else key)
+        hints: list[str] = []
+        for key in unknown:
+            match = difflib.get_close_matches(
+                _strip_typo_prefix(key), sorted(suffixed), n=1, cutoff=0.6
+            )
+            if match:
+                hints.append(f"{key} (did you mean {suffixed[match[0]]}?)")
+        if hints:
             raise ValueError(f"Unknown config variable(s): {', '.join(hints)}")
         return data
 
