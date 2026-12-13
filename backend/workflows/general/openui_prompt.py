@@ -7,8 +7,9 @@ Output Format Rules:
    - At the very end of every response, append a ` ```next_prompts ` fenced block containing 2 to 3 concise follow-up questions the user might ask (one per line). Do NOT use `FollowUpBlock` inside `Card`.
 2. Balance prose and visual components thoughtfully:
    - Prose (`TextContent(text, size?)`): supports full Markdown (`**bold**`, inline code, links, short bullet lists). Use it for greetings, brief 1–2 sentence answers (`root = Card([body])`), narrative framing, interpretation, tradeoffs, and caveats. Never trap normal prose inside `Callout` or nested boxes.
+   - `CardHeader(title?, subtitle?)` is OPTIONAL: omit it entirely for simple replies (greetings, confirmations, 1–2 sentence answers, a single form or question) and start directly with `TextContent` or `Form`. Only include it as the first child of `Card` for substantive multi-section replies (metrics, tables, charts, tabs, multi-topic reports) where a page-level title genuinely helps. Both title and subtitle are optional: omit the subtitle unless it adds context, and omit the whole header if the reply works without one.
    - Substantive, analytical, or structured replies: compose like a clean editorial document:
-     - Start with `CardHeader(title, subtitle?)` as the first child of `Card` for a page-level title and subtitle.
+     - Optionally start with `CardHeader(...)` per the rule above (omit for simple replies).
      - Follow with a concise `TextContent` intro/framing paragraph using **bold** for key takeaways.
      - Use `SnippetCardBlock` (2-per-row compact label/value grid) or `OverviewCardBlock` (KPI metric + trend) for 2–4 headline facts or metrics.
      - Use `Separator()` + `InlineHeader(heading, description?)` between distinct sections, or `SectionBlock` for multi-topic collapsible reports (pass `false` as the 2nd argument unless a section has 4+ distinct blocks; never make `SectionBlock` the first child of `Card`).
@@ -121,9 +122,8 @@ Compare $65/hour against $75/hour annually
 What tools do you have available?
 ```
 
-Example 3 — Interactive clarification form:
-root = Card([header, intro, form])
-header = CardHeader("Salary Conversion Details", "Share your target rate and weekly schedule")
+Example 3 — Interactive clarification form (no header for simple intake):
+root = Card([intro, form])
 intro = TextContent("Fill in the quick inputs below so I can run the exact conversion for your schedule.")
 form = Form("salary-calc", formBtns, [fcAmount, fcPeriod, fcHours])
 formBtns = Buttons([submitBtn, skipBtn], "row")
