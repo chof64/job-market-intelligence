@@ -194,6 +194,36 @@ def test_bare_card_preceded_by_leading_prose_splits_blocks() -> None:
     assert parsed.message == "Quick framing note before the card."
 
 
+def test_bare_openui_trailing_prose_splits_into_markdown() -> None:
+    raw = (
+        'root = Card([body])\nbody = TextContent("Rates below.")\n\nP.S. Rates assume 40 hours/week'
+    )
+    parsed = parse_assistant_response(raw)
+
+    assert [block.type for block in parsed.blocks] == ["openui", "markdown"]
+    assert parsed.blocks[0].content == 'root = Card([body])\nbody = TextContent("Rates below.")'
+    assert parsed.blocks[1].content == "P.S. Rates assume 40 hours/week"
+    assert parsed.message == "P.S. Rates assume 40 hours/week"
+
+
+def test_bare_openui_followed_by_fenced_block_splits() -> None:
+    raw = "root = Card([body])\nbody = TextContent(\"See code.\")\n\n```python\nprint('hello')\n```"
+    parsed = parse_assistant_response(raw)
+
+    assert [block.type for block in parsed.blocks] == ["openui", "markdown"]
+    assert "```python" not in parsed.blocks[0].content
+    assert parsed.blocks[1].content == "```python\nprint('hello')\n```"
+
+
+def test_bare_openui_blank_between_assignments_stays_one_block() -> None:
+    raw = 'root = Card([a, b])\na = TextContent("First")\n\nb = TextContent("Second")'
+    parsed = parse_assistant_response(raw)
+
+    assert len(parsed.blocks) == 1
+    assert isinstance(parsed.blocks[0], OpenUIBlock)
+    assert 'b = TextContent("Second")' in parsed.blocks[0].content
+
+
 def test_fenced_markdown_containing_bare_card_stays_markdown() -> None:
     raw = 'Example OpenUI snippet:\n\n```markdown\nroot = Card([t])\nt = TextContent("Sample")\n```'
     parsed = parse_assistant_response(raw)

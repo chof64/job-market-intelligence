@@ -19,6 +19,11 @@ export interface ChatRequestPayload {
   thread_id?: string | null;
 }
 
+// Client-side request deadline. Must exceed the backend's total turn budget
+// (chat_turn_timeout_seconds, 55s) so slow turns surface the server's error
+// instead of a client-side timeout while the server keeps spending.
+const CHAT_TIMEOUT_MS = 60_000;
+
 async function readErrorMessage(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as {
@@ -49,7 +54,7 @@ export async function sendChatMessage(
     throw new Error("VITE_API_BASE_URL is not configured.");
   }
 
-  const timeoutSignal = AbortSignal.timeout(60_000);
+  const timeoutSignal = AbortSignal.timeout(CHAT_TIMEOUT_MS);
   const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
   const response = await fetch(`${API_BASE_URL}/chat`, {

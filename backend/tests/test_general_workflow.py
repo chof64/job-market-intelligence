@@ -157,6 +157,34 @@ def test_empty_reply_on_second_turn_uses_fallback_not_turn_one() -> None:
     assert turn2.blocks == [MarkdownBlock(content=FALLBACK_REPLY)]
 
 
+def test_empty_final_after_tools_uses_fallback_not_preamble() -> None:
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = tools_bound
+        tool_messages = [msg for msg in messages if isinstance(msg, ToolMessage)]
+        if not tool_messages:
+            return AIMessage(
+                content="Let me check the time.",
+                tool_calls=[
+                    {
+                        "name": "get_current_utc_time",
+                        "args": {},
+                        "id": "call_utc",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        return AIMessage(content="")
+
+    llm = FakeChatModel(responder=responder)
+    graph = build_general_graph(llm)
+
+    response = asyncio.run(run_chat_turn(graph, message="What time is it?"))
+
+    assert response.tools_used == ["get_current_utc_time"]
+    assert response.message == FALLBACK_REPLY
+    assert response.blocks == [MarkdownBlock(content=FALLBACK_REPLY)]
+
+
 def test_react_tool_loop_and_multiturn_isolation() -> None:
     def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
         _ = tools_bound

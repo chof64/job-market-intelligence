@@ -13,6 +13,7 @@ import {
 interface AssistantBlocksProps {
   blocks: ResponseBlock[];
   fallbackMessage: string;
+  disabled?: boolean;
   onSelectPrompt: (prompt: string) => void;
 }
 
@@ -20,6 +21,7 @@ interface OpenUIBlockViewProps {
   code: string;
   fallbackMessage: string;
   showFallback: boolean;
+  disabled?: boolean;
   onSelectPrompt: (prompt: string) => void;
 }
 
@@ -29,6 +31,7 @@ function OpenUIBlockView({
   code,
   fallbackMessage,
   showFallback,
+  disabled = false,
   onSelectPrompt,
 }: OpenUIBlockViewProps) {
   const normalizedCode = useMemo(() => normalizeOpenUICode(code), [code]);
@@ -37,6 +40,11 @@ function OpenUIBlockView({
   const handleAction = useCallback(
     (event: ActionEvent) => {
       if (event.type === "continue_conversation") {
+        // Backstop: the Renderer already disables buttons/inputs/cards while
+        // isStreaming, but never let a stray tap hit the dropped-send branch.
+        if (disabled) {
+          return;
+        }
         const prompt = formatOpenUIActionPrompt(event);
         if (prompt) {
           onSelectPrompt(prompt);
@@ -51,7 +59,7 @@ function OpenUIBlockView({
         }
       }
     },
-    [onSelectPrompt],
+    [disabled, onSelectPrompt],
   );
 
   const handleError = useCallback((errors: OpenUIError[]) => {
@@ -84,7 +92,10 @@ function OpenUIBlockView({
       <Renderer
         library={openuiChatLibrary}
         response={normalizedCode}
-        isStreaming={false}
+        // Reuse the library's streaming lock for in-flight turns: while true,
+        // buttons render disabled and card/form interactions are ignored, so a
+        // tap can never silently hit App's dropped-send branch.
+        isStreaming={disabled}
         onAction={handleAction}
         onError={handleError}
       />
@@ -95,6 +106,7 @@ function OpenUIBlockView({
 export function AssistantBlocks({
   blocks,
   fallbackMessage,
+  disabled = false,
   onSelectPrompt,
 }: AssistantBlocksProps) {
   const effectiveBlocks =
@@ -120,6 +132,7 @@ export function AssistantBlocks({
             code={block.content}
             fallbackMessage={fallbackMessage}
             showFallback={!hasMarkdownBlock}
+            disabled={disabled}
             onSelectPrompt={onSelectPrompt}
           />
         );

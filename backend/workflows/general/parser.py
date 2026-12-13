@@ -11,6 +11,7 @@ FALLBACK_REPLY = "I could not generate a response for that request. Please try a
 _OPEN_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(.*)$")
 _ROOT_STATEMENT_RE = re.compile(r"(?m)^\s*root\s*=")
 _BARE_OPENUI_RE = re.compile(r"^\s*root\s*=\s*(?:Stack|Card)\s*\(")
+_OPENUI_CODE_LINE_RE = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*=")
 _LIST_PREFIX_RE = re.compile(r"^(?:[-*•]+|\d+[.)])\s+")
 _TEXT_CALL_RE = re.compile(
     r"(?<![.\w@])(CardHeader|InlineHeader|TextContent|MarkDownRenderer|Callout|StepsItem|ListItem)\s*\("
@@ -180,6 +181,17 @@ def _extract_next_prompts(body: str) -> list[str]:
     return prompts
 
 
+def _ends_bare_openui(line: str, captured: list[str]) -> bool:
+    """Return True when a bare OpenUI program ends before trailing prose."""
+    if not line.strip():
+        return False
+    if not captured or captured[-1].strip():
+        # Require a blank separator so multi-line statements without blanks
+        # are never split mid-program.
+        return False
+    return _OPENUI_CODE_LINE_RE.match(line) is None
+
+
 def parse_assistant_response(raw_text: str) -> ParsedAssistantResponse:
     """Split raw model text into ordered Markdown/OpenUI blocks and next prompts."""
     normalized_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
@@ -226,9 +238,15 @@ def parse_assistant_response(raw_text: str) -> ParsedAssistantResponse:
                 fence_char = open_fence[1]
                 fence_len = open_fence[2]
                 fence_lines = []
+                continue
+            if open_fence or _ends_bare_openui(line, fence_lines):
+                # Trailing prose or a fenced block ends bare capture; fall through
+                # so this line is reprocessed by the normal fence/markdown logic.
+                finish_openui_fence()
+                fence_kind = None
             else:
                 fence_lines.append(line)
-            continue
+                continue
 
         if fence_kind is not None:
             if _is_closing_fence(line, fence_char, fence_len):

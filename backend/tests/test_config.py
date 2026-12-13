@@ -19,7 +19,7 @@ def _clean_prefixed_env(monkeypatch: MonkeyPatch) -> None:
 def test_valid_config_loads_defaults(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
     settings = Settings()
-    assert settings.llm_timeout_seconds == 30.0
+    assert settings.llm_timeout_seconds == 15.0
     assert settings.llm_max_retries == 2
     assert settings.llm_temperature == 0.2
     assert create_app() is not None
@@ -67,7 +67,7 @@ def test_short_typo_still_rejected(monkeypatch: MonkeyPatch) -> None:
 
 def test_foreign_prefixed_var_ignored(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_FOO", "1")
-    assert Settings().llm_timeout_seconds == 30.0
+    assert Settings().llm_timeout_seconds == 15.0
 
 
 def test_dotenv_typo_rejected(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:

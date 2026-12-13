@@ -33,8 +33,12 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
-    llm_timeout_seconds: float = Field(default=30.0, gt=0)
+    llm_timeout_seconds: float = Field(default=15.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0)
+    # Total budget for one chat turn, including every LLM call and tool step.
+    # Must stay under the frontend's 60s request timeout so slow turns surface
+    # the server's error instead of a client-side timeout nobody reads.
+    chat_turn_timeout_seconds: float = Field(default=55.0, gt=0)
 
     @model_validator(mode="before")
     @classmethod

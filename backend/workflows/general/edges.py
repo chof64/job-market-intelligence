@@ -18,7 +18,7 @@ def route_general_step(state: GeneralState) -> Literal["tools", "finalize"]:
         return "finalize"
 
     step_count = state.get("tool_step_count", 0)
-    max_steps = state.get("max_tool_steps", 5)
+    max_steps = state.get("max_tool_steps", 3)
     if last_message.tool_calls and step_count <= max_steps:
         return "tools"
 
