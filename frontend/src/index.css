@@ -84,6 +84,7 @@
     --sidebar-ring: oklch(0.708 0 0);
     --scrollbar-thumb: oklch(0.64 0 0);
     --scrollbar-track: var(--background);
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 
     @media (prefers-color-scheme: dark) {
         --background: oklch(0.145 0 0);
@@ -151,6 +152,22 @@
   .openui-text-content-markdown > *:last-child {
     margin-bottom: 0;
   }
+
+  .jmi-button {
+    transition:
+      transform 160ms var(--ease-out),
+      background-color 150ms ease,
+      border-color 150ms ease,
+      color 150ms ease,
+      box-shadow 150ms ease,
+      opacity 150ms ease;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .jmi-button:active:not([aria-haspopup]):not(:disabled):not([aria-disabled="true"]):not([data-disabled]) {
+      transform: scale(var(--btn-press-scale, 0.97));
+    }
+  }
 }
 
 .chat-textarea-autosize {
@@ -166,5 +183,92 @@
 
   @media (min-width: 50rem) {
     scrollbar-gutter: stable both-edges;
+  }
+}
+
+@keyframes jmi-rise-in {
+  from {
+    opacity: 0;
+    translate: 0 var(--enter-y, 8px);
+  }
+}
+
+@keyframes jmi-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.jmi-welcome-lead {
+  --enter-y: 10px;
+  animation: jmi-rise-in 240ms var(--ease-out) backwards;
+}
+
+.jmi-welcome-chip {
+  --enter-y: 6px;
+  animation: jmi-rise-in 200ms var(--ease-out) var(--enter-delay, 125ms) backwards;
+}
+
+.jmi-welcome-chip:nth-child(1) {
+  --enter-delay: 45ms;
+}
+
+.jmi-welcome-chip:nth-child(2) {
+  --enter-delay: 80ms;
+}
+
+.jmi-welcome-chip:nth-child(3) {
+  --enter-delay: 105ms;
+}
+
+.jmi-enter {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--enter-duration, 180ms) var(--ease-out) var(--enter-delay, 0ms),
+    transform var(--enter-duration, 180ms) var(--ease-out) var(--enter-delay, 0ms);
+}
+
+.jmi-enter-assistant {
+  --enter-duration: 220ms;
+  --enter-from: translateY(6px);
+}
+
+.jmi-enter-prompts {
+  --enter-delay: 50ms;
+}
+
+.jmi-enter-alert {
+  --enter-duration: 200ms;
+  --enter-from: translateY(6px) scale(0.98);
+}
+
+.jmi-enter-pop {
+  --enter-from: scale(0.96);
+}
+
+@starting-style {
+  .jmi-enter {
+    opacity: 0;
+    transform: var(--enter-from, translateY(4px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jmi-welcome-lead,
+  .jmi-welcome-chip {
+    animation-name: jmi-fade-in;
+    animation-duration: 160ms;
+    animation-delay: 0ms;
+  }
+
+  .jmi-enter {
+    transition: opacity 150ms var(--ease-out);
+  }
+
+  @starting-style {
+    .jmi-enter {
+      transform: none;
+    }
   }
 }

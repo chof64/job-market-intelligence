@@ -57,10 +57,10 @@ export function ChatComposer({ isSending, onSend }: ChatComposerProps) {
           size="icon"
           disabled={isSending || !draft.trim()}
           aria-label={isSending ? "Sending message" : "Send message"}
-          className="size-11 shrink-0 rounded-full transition-[background-color,color,transform,opacity] duration-150 active:not-aria-[haspopup]:translate-y-0 active:scale-95 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-70"
+          className="size-11 shrink-0 rounded-full [--btn-press-scale:0.95] disabled:bg-muted disabled:text-muted-foreground disabled:opacity-70"
         >
           {isSending ? (
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            <Loader2 className="size-4 motion-safe:animate-spin" aria-hidden="true" />
           ) : (
             <ArrowUp className="size-4" aria-hidden="true" />
           )}
