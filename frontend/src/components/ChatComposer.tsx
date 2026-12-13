@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { SendHorizontal } from "lucide-react";
+import { ArrowUp, Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 
@@ -37,7 +37,7 @@ export function ChatComposer({ isSending, onSend }: ChatComposerProps) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-2 border-t bg-background pt-3">
+    <form onSubmit={handleSubmit}>
       <div className="flex items-end gap-2">
         <label htmlFor={inputId} className="sr-only">
           Message
@@ -47,19 +47,23 @@ export function ChatComposer({ isSending, onSend }: ChatComposerProps) {
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Ask a question or test a tool (Enter to send, Shift+Enter for newline)..."
+          placeholder="Ask anything..."
           disabled={isSending}
           rows={1}
-          className="chat-textarea-autosize flex-1 resize-none rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
+          className="chat-textarea-autosize min-w-0 flex-1 resize-none rounded-3xl border border-border/60 bg-muted/80 px-4 py-[9px] text-base leading-6 text-foreground outline-none transition-[background-color,border-color] duration-150 placeholder:text-muted-foreground hover:bg-muted focus-visible:border-border focus-visible:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground/50 disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm forced-colors:border-[CanvasText]"
         />
         <Button
           type="submit"
-          size="lg"
+          size="icon"
           disabled={isSending || !draft.trim()}
-          className="shrink-0"
+          aria-label={isSending ? "Sending message" : "Send message"}
+          className="size-11 shrink-0 rounded-full transition-[background-color,color,transform,opacity] duration-150 active:not-aria-[haspopup]:translate-y-0 active:scale-95 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-70"
         >
-          <SendHorizontal data-icon="inline-start" />
-          {isSending ? "Sending" : "Send"}
+          {isSending ? (
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <ArrowUp className="size-4" aria-hidden="true" />
+          )}
         </Button>
       </div>
     </form>

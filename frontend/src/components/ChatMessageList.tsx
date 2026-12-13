@@ -33,15 +33,19 @@ export function ChatMessageList({
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    bottomRef.current?.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "end",
+    });
   }, [messages.length, isSending]);
 
   if (messages.length === 0 && !isSending) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
-        <div className="max-w-lg space-y-4">
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-8 text-center sm:px-6">
+        <div className="w-full max-w-lg space-y-5">
           <div className="space-y-1.5">
-            <h2 className="text-xl font-medium">Hi! How can I help?</h2>
+            <h2 className="text-2xl font-medium tracking-tight">Hi! How can I help?</h2>
             <p className="text-sm text-muted-foreground">
               Ask about job openings, salaries, or career questions to get started.
             </p>
@@ -51,10 +55,11 @@ export function ChatMessageList({
               <Button
                 key={prompt}
                 type="button"
-                variant="outline"
+                variant="secondary"
                 size="sm"
                 disabled={isSending}
                 onClick={() => onSelectPrompt(prompt)}
+                className="h-auto rounded-full px-3.5 py-2 text-xs font-normal whitespace-normal text-secondary-foreground/85 hover:text-secondary-foreground"
               >
                 {prompt}
               </Button>
@@ -66,114 +71,125 @@ export function ChatMessageList({
   }
 
   return (
-    <div className="flex-1 space-y-4 overflow-y-auto py-4 pr-1">
-      {messages.map((turn, index) => {
-        const isLatestAssistant =
-          turn.role === "assistant" && index === messages.length - 1 && !isSending;
+    <div className="flex-1 overflow-y-auto px-4 sm:px-6">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 pt-4 pb-8">
+        {messages.map((turn, index) => {
+          const isLatestAssistant =
+            turn.role === "assistant" && index === messages.length - 1 && !isSending;
 
-        if (turn.role === "user") {
-          return (
-            <div key={turn.id} className="flex justify-end">
-              <div className="max-w-[85%] rounded-2xl bg-primary px-4 py-2.5 text-sm whitespace-pre-wrap break-words text-primary-foreground">
-                {turn.content}
+          if (turn.role === "user") {
+            return (
+              <div key={turn.id} className="flex justify-end">
+                <div className="max-w-[80%] rounded-3xl border border-transparent bg-secondary px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words text-secondary-foreground sm:max-w-[75%] forced-colors:border-[CanvasText]">
+                  {turn.content}
+                </div>
               </div>
+            );
+          }
+
+          const response = turn.response;
+          return (
+            <div key={turn.id} className="flex flex-col items-start gap-3">
+              <div className="w-full space-y-3 text-[15px] text-foreground">
+                {response && response.tools_used.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                      <Wrench className="size-3" aria-hidden="true" />
+                      Tools:
+                    </span>
+                    {response.tools_used.map((toolName) => (
+                      <Badge key={toolName} variant="secondary">
+                        {toolName}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+
+                <div className="leading-relaxed whitespace-pre-wrap break-words">
+                  {turn.content}
+                </div>
+
+                {response && response.ui_blocks.length > 0 && (
+                  <div className="space-y-3 pt-1">
+                    {response.ui_blocks.map((block, blockIndex) => (
+                      <Card
+                        key={`${turn.id}-block-${blockIndex}`}
+                        size="sm"
+                        className="rounded-2xl border border-transparent bg-secondary/70 ring-0 forced-colors:border-[CanvasText]"
+                      >
+                        {block.title && (
+                          <CardHeader>
+                            <CardTitle>{block.title}</CardTitle>
+                          </CardHeader>
+                        )}
+                        <CardContent>
+                          <dl className="grid gap-2.5 sm:grid-cols-2">
+                            {block.items.map((item, itemIndex) => (
+                              <div
+                                key={`${turn.id}-item-${blockIndex}-${itemIndex}`}
+                                className="rounded-xl bg-background/80 px-3.5 py-2.5"
+                              >
+                                <dt className="text-xs text-muted-foreground">
+                                  {item.label}
+                                </dt>
+                                <dd className="mt-0.5 text-sm font-medium text-foreground">
+                                  {item.value}
+                                </dd>
+                              </div>
+                            ))}
+                          </dl>
+                        </CardContent>
+                      </Card>
+                    ))}
+                  </div>
+                )}
+
+                {response && (
+                  <details className="pt-0.5 text-xs text-muted-foreground">
+                    <summary className="cursor-pointer rounded-sm select-none transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground/50">
+                      Inspect JSON
+                    </summary>
+                    <pre className="mt-2 max-h-60 overflow-x-auto rounded-xl bg-muted/60 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+                      {JSON.stringify(response, null, 2)}
+                    </pre>
+                  </details>
+                )}
+              </div>
+
+              {isLatestAssistant && response && response.next_prompts.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-0.5">
+                  {response.next_prompts.map((prompt) => (
+                    <Button
+                      key={prompt}
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={isSending}
+                      onClick={() => onSelectPrompt(prompt)}
+                      className="h-auto rounded-full px-3.5 py-1.5 text-xs font-normal whitespace-normal text-left text-secondary-foreground/85 hover:text-secondary-foreground"
+                    >
+                      {prompt}
+                    </Button>
+                  ))}
+                </div>
+              )}
             </div>
           );
-        }
+        })}
 
-        const response = turn.response;
-        return (
-          <div key={turn.id} className="flex flex-col items-start gap-2.5">
-            <div className="w-full max-w-[92%] space-y-3 rounded-2xl border bg-card px-4 py-3 text-sm text-card-foreground shadow-xs">
-              {response && response.tools_used.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                    <Wrench className="size-3" />
-                    Tools:
-                  </span>
-                  {response.tools_used.map((toolName) => (
-                    <Badge key={toolName} variant="secondary">
-                      {toolName}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-
-              <div className="leading-relaxed whitespace-pre-wrap break-words">
-                {turn.content}
-              </div>
-
-              {response && response.ui_blocks.length > 0 && (
-                <div className="space-y-2 pt-1">
-                  {response.ui_blocks.map((block, blockIndex) => (
-                    <Card key={`${turn.id}-block-${blockIndex}`} size="sm">
-                      {block.title && (
-                        <CardHeader>
-                          <CardTitle>{block.title}</CardTitle>
-                        </CardHeader>
-                      )}
-                      <CardContent>
-                        <dl className="grid gap-2 sm:grid-cols-2">
-                          {block.items.map((item, itemIndex) => (
-                            <div
-                              key={`${turn.id}-item-${blockIndex}-${itemIndex}`}
-                              className="rounded-lg bg-muted/50 px-3 py-2"
-                            >
-                              <dt className="text-xs text-muted-foreground">
-                                {item.label}
-                              </dt>
-                              <dd className="font-medium">{item.value}</dd>
-                            </div>
-                          ))}
-                        </dl>
-                      </CardContent>
-                    </Card>
-                  ))}
-                </div>
-              )}
-
-              {response && (
-                <details className="pt-1 text-xs text-muted-foreground">
-                  <summary className="cursor-pointer select-none hover:text-foreground">
-                    Inspect JSON
-                  </summary>
-                  <pre className="mt-2 max-h-60 overflow-x-auto rounded-lg bg-muted/60 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
-                    {JSON.stringify(response, null, 2)}
-                  </pre>
-                </details>
-              )}
-            </div>
-
-            {isLatestAssistant && response && response.next_prompts.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pl-1">
-                {response.next_prompts.map((prompt) => (
-                  <Button
-                    key={prompt}
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={isSending}
-                    onClick={() => onSelectPrompt(prompt)}
-                  >
-                    {prompt}
-                  </Button>
-                ))}
-              </div>
-            )}
+        {isSending && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2 py-1 text-sm text-muted-foreground"
+          >
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            <span>Thinking…</span>
           </div>
-        );
-      })}
+        )}
 
-      {isSending && (
-        <div role="status" aria-live="polite" className="flex justify-start">
-          <div className="inline-flex items-center gap-2 rounded-2xl border bg-muted/40 px-4 py-2.5 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
-            <span>Thinking...</span>
-          </div>
-        </div>
-      )}
-
-      <div ref={bottomRef} />
+        <div ref={bottomRef} />
+      </div>
     </div>
   );
 }
