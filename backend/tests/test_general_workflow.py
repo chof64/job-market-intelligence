@@ -135,8 +135,38 @@ def test_openui_only_reply_produces_single_openui_block() -> None:
 
     assert len(response.blocks) == 1
     assert isinstance(response.blocks[0], OpenUIBlock)
-    assert response.message.startswith("root = Stack([tbl])")
+    assert response.message == ""
     assert response.next_prompts == DEFAULT_NEXT_PROMPTS
+
+
+def test_bare_card_openui_response_populates_block_message_and_prompts() -> None:
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
+        return AIMessage(
+            content=(
+                "root = Card([hdr, body])\n"
+                'hdr = CardHeader("Agent Status", "v0.1 test mode")\n'
+                'body = TextContent("Local helper tools are active.")\n\n'
+                "```next_prompts\n"
+                "- What tools do you have available?\n"
+                "- What is the current UTC time?\n"
+                "```"
+            )
+        )
+
+    llm = FakeChatModel(responder=responder)
+    graph = build_general_graph(llm)
+
+    response = asyncio.run(run_chat_turn(graph, message="Status?"))
+
+    assert len(response.blocks) == 1
+    assert isinstance(response.blocks[0], OpenUIBlock)
+    assert response.blocks[0].content.startswith("root = Card([hdr, body])")
+    assert response.message == "**Agent Status** — v0.1 test mode\n\nLocal helper tools are active."
+    assert response.next_prompts[:2] == [
+        "What tools do you have available?",
+        "What is the current UTC time?",
+    ]
 
 
 def test_empty_reply_on_second_turn_uses_fallback_not_turn_one() -> None:

@@ -1,9 +1,14 @@
 import { useCallback, useMemo } from "react";
-import { Renderer, type ActionEvent } from "@openuidev/react-lang";
+import { Renderer, type ActionEvent, type OpenUIError } from "@openuidev/react-lang";
 import { safeOpenUrl, TextContentWrapper } from "@openuidev/react-ui";
 
 import type { ResponseBlock } from "@/api/chat";
-import { canRenderOpenUI, openuiLibrary } from "@/lib/openui";
+import {
+  canRenderOpenUI,
+  formatOpenUIActionPrompt,
+  normalizeOpenUICode,
+  openuiChatLibrary,
+} from "@/lib/openui";
 
 interface AssistantBlocksProps {
   blocks: ResponseBlock[];
@@ -13,17 +18,26 @@ interface AssistantBlocksProps {
 
 interface OpenUIBlockViewProps {
   code: string;
+  fallbackMessage: string;
   showFallback: boolean;
   onSelectPrompt: (prompt: string) => void;
 }
 
-function OpenUIBlockView({ code, showFallback, onSelectPrompt }: OpenUIBlockViewProps) {
-  const isValid = useMemo(() => canRenderOpenUI(code), [code]);
+const RAW_OPENUI_ROOT_RE = /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m;
+
+function OpenUIBlockView({
+  code,
+  fallbackMessage,
+  showFallback,
+  onSelectPrompt,
+}: OpenUIBlockViewProps) {
+  const normalizedCode = useMemo(() => normalizeOpenUICode(code), [code]);
+  const isValid = useMemo(() => canRenderOpenUI(normalizedCode), [normalizedCode]);
 
   const handleAction = useCallback(
     (event: ActionEvent) => {
       if (event.type === "continue_conversation") {
-        const prompt = event.humanFriendlyMessage?.trim();
+        const prompt = formatOpenUIActionPrompt(event);
         if (prompt) {
           onSelectPrompt(prompt);
         }
@@ -40,24 +54,41 @@ function OpenUIBlockView({ code, showFallback, onSelectPrompt }: OpenUIBlockView
     [onSelectPrompt],
   );
 
+  const handleError = useCallback((errors: OpenUIError[]) => {
+    if (import.meta.env.DEV && errors.length > 0) {
+      console.warn("[OpenUI]", errors);
+    }
+  }, []);
+
   if (!isValid) {
     if (!showFallback) {
       return null;
     }
+
+    const trimmedFallback = fallbackMessage.trim();
+    if (trimmedFallback && !RAW_OPENUI_ROOT_RE.test(trimmedFallback)) {
+      return (
+        <div className="w-full min-w-0">
+          <TextContentWrapper textMarkdown={trimmedFallback} variant="clear" />
+        </div>
+      );
+    }
+
     return (
-      <pre className="overflow-x-auto rounded-xl bg-muted/60 p-3 font-mono text-xs text-foreground">
-        {code}
-      </pre>
+      <p className="text-sm text-muted-foreground">
+        Unable to display the visual layout for this response. Please try asking again.
+      </p>
     );
   }
 
   return (
     <div className="w-full min-w-0">
       <Renderer
-        library={openuiLibrary}
-        response={code}
+        library={openuiChatLibrary}
+        response={normalizedCode}
         isStreaming={false}
         onAction={handleAction}
+        onError={handleError}
       />
     </div>
   );
@@ -69,7 +100,9 @@ export function AssistantBlocks({
   onSelectPrompt,
 }: AssistantBlocksProps) {
   const effectiveBlocks =
-    blocks.length > 0 ? blocks : [{ type: "markdown" as const, content: fallbackMessage }];
+    blocks.length > 0
+      ? blocks
+      : [{ type: "markdown" as const, content: fallbackMessage || "Unable to display this response." }];
   const hasMarkdownBlock = effectiveBlocks.some((block) => block.type === "markdown");
 
   return (
@@ -87,6 +120,7 @@ export function AssistantBlocks({
           <OpenUIBlockView
             key={`openui-${index}`}
             code={block.content}
+            fallbackMessage={fallbackMessage}
             showFallback={!hasMarkdownBlock}
             onSelectPrompt={onSelectPrompt}
           />

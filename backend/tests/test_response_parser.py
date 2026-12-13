@@ -40,7 +40,7 @@ def test_pure_openui_block_and_openui_lang_alias() -> None:
         assert len(parsed.blocks) == 1
         assert isinstance(parsed.blocks[0], OpenUIBlock)
         assert parsed.blocks[0].content.startswith("root = Stack([tbl])")
-        assert parsed.message == parsed.blocks[0].content
+        assert parsed.message == ""
 
 
 def test_interleaved_markdown_openui_markdown_and_multiple_openui_blocks() -> None:
@@ -153,3 +153,57 @@ def test_unclosed_fences_and_empty_or_prompts_only_fallback() -> None:
     blank = parse_assistant_response("   \n  ")
     assert blank.message == FALLBACK_REPLY
     assert blank.blocks == [MarkdownBlock(content=FALLBACK_REPLY)]
+
+
+def test_bare_card_openui_with_next_prompts_extracts_readable_message() -> None:
+    raw = (
+        "root = Card([hdr, intro, step])\n"
+        'hdr = CardHeader("Market \"Snapshot\"", "Hourly & annual rates")\n'
+        'intro = TextContent("Line 1.\\nLine 2 with \\"quotes\\".")\n'
+        'step = Steps([StepsItem("Check rate", "Confirm weekly hours")])\n\n'
+        "```next_prompts\n"
+        "- Compare 35 hours/week\n"
+        "- Check UTC time\n"
+        "```"
+    )
+    parsed = parse_assistant_response(raw)
+
+    assert len(parsed.blocks) == 1
+    assert isinstance(parsed.blocks[0], OpenUIBlock)
+    assert "```next_prompts" not in parsed.blocks[0].content
+    assert parsed.blocks[0].content.startswith("root = Card([hdr, intro, step])")
+    assert parsed.message == (
+        '**Market "Snapshot"** — Hourly & annual rates\n\n'
+        'Line 1.\nLine 2 with "quotes".\n\n'
+        "- **Check rate** — Confirm weekly hours"
+    )
+    assert parsed.next_prompts == ["Compare 35 hours/week", "Check UTC time"]
+
+
+def test_bare_card_preceded_by_leading_prose_splits_blocks() -> None:
+    raw = (
+        "Quick framing note before the card.\n\n"
+        "root = Card([txt])\n"
+        'txt = TextContent("Inside OpenUI")'
+    )
+    parsed = parse_assistant_response(raw)
+
+    assert [block.type for block in parsed.blocks] == ["markdown", "openui"]
+    assert parsed.blocks[0].content == "Quick framing note before the card."
+    assert parsed.blocks[1].content == 'root = Card([txt])\ntxt = TextContent("Inside OpenUI")'
+    assert parsed.message == "Quick framing note before the card."
+
+
+def test_fenced_markdown_containing_bare_card_stays_markdown() -> None:
+    raw = (
+        "Example OpenUI snippet:\n\n"
+        "```markdown\n"
+        "root = Card([t])\n"
+        't = TextContent("Sample")\n'
+        "```"
+    )
+    parsed = parse_assistant_response(raw)
+
+    assert len(parsed.blocks) == 1
+    assert isinstance(parsed.blocks[0], MarkdownBlock)
+    assert "root = Card([t])" in parsed.blocks[0].content
