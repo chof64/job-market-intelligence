@@ -1,39 +1,13 @@
-from collections.abc import Callable
 from typing import Any
 
 from fastapi.testclient import TestClient
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
 from pytest import MonkeyPatch
 
 from api.config import Settings
 from api.main import create_app
 from providers.llm import get_chat_model
-
-
-class ApiFakeChatModel(BaseChatModel):
-    """Minimal fake chat model for FastAPI /chat route testing."""
-
-    responder: Callable[[list[BaseMessage]], AIMessage]
-
-    @property
-    def _llm_type(self) -> str:
-        return "api-fake-chat-model"
-
-    def bind_tools(self, tools: Any, **kwargs: Any) -> "ApiFakeChatModel":
-        _ = (tools, kwargs)
-        return self
-
-    def _generate(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: Any = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        _ = (stop, run_manager, kwargs)
-        return ChatResult(generations=[ChatGeneration(message=self.responder(messages))])
+from tests.conftest import FakeChatModel
 
 
 def test_chat_returns_503_when_llm_unconfigured(monkeypatch: MonkeyPatch) -> None:
@@ -49,7 +23,8 @@ def test_chat_returns_200_and_maintains_thread_continuity(monkeypatch: MonkeyPat
     monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
     app = create_app()
 
-    def responder(messages: list[BaseMessage]) -> AIMessage:
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = tools_bound
         human_messages = [msg for msg in messages if isinstance(msg, HumanMessage)]
         if len(human_messages) == 1:
             turn_tools = [msg for msg in messages if isinstance(msg, ToolMessage)]
@@ -82,7 +57,7 @@ def test_chat_returns_200_and_maintains_thread_continuity(monkeypatch: MonkeyPat
         assert len(human_messages) == 2
         return AIMessage(content=f"Remembered turn 1: {human_messages[0].content}")
 
-    app.state.llm_factory = lambda _settings: ApiFakeChatModel(responder=responder)
+    app.state.llm_factory = lambda _settings: FakeChatModel(responder=responder)
     client = TestClient(app)
 
     turn1 = client.post("/chat", json={"message": "What time is it?"})
@@ -171,11 +146,11 @@ def test_chat_maps_upstream_error_to_502_without_leaking_key(monkeypatch: Monkey
     monkeypatch.setenv("LLM_API_KEY", secret_key)
     app = create_app()
 
-    def failing_responder(messages: list[BaseMessage]) -> AIMessage:
-        _ = messages
+    def failing_responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
         raise RuntimeError(f"Connection rejected for key {secret_key}")
 
-    app.state.llm_factory = lambda _settings: ApiFakeChatModel(responder=failing_responder)
+    app.state.llm_factory = lambda _settings: FakeChatModel(responder=failing_responder)
     client = TestClient(app)
 
     response = client.post("/chat", json={"message": "Hello"})

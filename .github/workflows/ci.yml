@@ -42,7 +42,7 @@ jobs:
         run: uv run pytest
 
   frontend:
-    name: Frontend (Lint, Typecheck & Build)
+    name: Frontend (Lint, Test, Typecheck & Build)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -60,6 +60,9 @@ jobs:
 
       - name: Lint (oxlint)
         run: bun run lint
+
+      - name: Test (bun test)
+        run: bun test
 
       - name: Typecheck & build
         run: bun run build
