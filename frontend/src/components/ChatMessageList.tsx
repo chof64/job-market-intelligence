@@ -1,9 +1,8 @@
 import { useEffect, useRef } from "react";
-import { Loader2, Wrench } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
 import type { ChatResponse } from "@/api/chat";
 import { AssistantBlocks } from "@/components/AssistantBlocks";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 export interface ChatTurn {
@@ -90,37 +89,12 @@ export function ChatMessageList({
           const response = turn.response;
           return (
             <div key={turn.id} className="flex flex-col items-start gap-3">
-              <div className="w-full min-w-0 space-y-3 text-[15px] text-foreground">
-                {response && response.tools_used.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                      <Wrench className="size-3" aria-hidden="true" />
-                      Tools:
-                    </span>
-                    {response.tools_used.map((toolName) => (
-                      <Badge key={toolName} variant="secondary">
-                        {toolName}
-                      </Badge>
-                    ))}
-                  </div>
-                )}
-
+              <div className="w-full min-w-0 text-[15px] text-foreground">
                 <AssistantBlocks
                   blocks={response?.blocks ?? []}
                   fallbackMessage={turn.content}
                   onSelectPrompt={onSelectPrompt}
                 />
-
-                {response && (
-                  <details className="pt-0.5 text-xs text-muted-foreground">
-                    <summary className="cursor-pointer rounded-sm select-none transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground/50">
-                      Inspect JSON
-                    </summary>
-                    <pre className="mt-2 max-h-60 overflow-x-auto rounded-xl bg-muted/60 p-3 font-mono text-[11px] leading-relaxed text-foreground">
-                      {JSON.stringify(response, null, 2)}
-                    </pre>
-                  </details>
-                )}
               </div>
 
               {isLatestAssistant && response && response.next_prompts.length > 0 && (
