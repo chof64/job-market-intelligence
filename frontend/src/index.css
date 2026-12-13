@@ -1,4 +1,6 @@
+@layer theme, base, openui, components, utilities;
 @import "tailwindcss";
+@import "@openuidev/react-ui/layered/styles/index.css";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
@@ -132,6 +134,22 @@
   }
   html {
     @apply font-sans;
+  }
+}
+
+@layer components {
+  .openui-text-content-markdown p:has(+ .openui-table-container),
+  .openui-text-content-markdown p:has(+ .openui-code-block-syntax-highlighter),
+  .openui-text-content-markdown p:has(+ h1, + h2, + h3, + h4) {
+    margin-bottom: 0.75rem;
+  }
+
+  .openui-text-content-markdown > *:first-child {
+    margin-top: 0;
+  }
+
+  .openui-text-content-markdown > *:last-child {
+    margin-bottom: 0;
   }
 }
 

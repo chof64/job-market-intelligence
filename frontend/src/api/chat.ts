@@ -1,22 +1,15 @@
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/$/, "");
 
-export interface UIStatItem {
-  label: string;
-  value: string;
-}
-
-export interface UIBlock {
-  type: "stat_grid";
-  title?: string | null;
-  items: UIStatItem[];
-}
+export type ResponseBlock =
+  | { type: "markdown"; content: string }
+  | { type: "openui"; content: string };
 
 export interface ChatResponse {
   thread_id: string;
   workflow: string;
   status: string;
   message: string;
-  ui_blocks: UIBlock[];
+  blocks: ResponseBlock[];
   next_prompts: string[];
   tools_used: string[];
 }

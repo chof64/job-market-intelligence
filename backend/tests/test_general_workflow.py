@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 import json
 from collections.abc import Callable
 from typing import Any
@@ -7,12 +6,12 @@ from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.runnables import RunnableLambda
 from pydantic import Field
 
-from schemas.chat import GeneralTurnMetadata, UIBlock, UIStatItem
+from schemas.chat import MarkdownBlock, OpenUIBlock
 from workflows.general import build_general_graph
 from workflows.general.nodes import DEFAULT_NEXT_PROMPTS
+from workflows.general.parser import FALLBACK_REPLY
 from workflows.router import run_chat_turn
 
 
@@ -20,7 +19,6 @@ class FakeChatModel(BaseChatModel):
     """Deterministic in-memory chat model for testing LangGraph tool loops."""
 
     responder: Callable[[list[BaseMessage], bool], AIMessage]
-    structured_responder: Callable[[list[BaseMessage]], Any] | None = None
     tools_bound: bool = False
     calls: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -31,14 +29,6 @@ class FakeChatModel(BaseChatModel):
     def bind_tools(self, tools: Any, **kwargs: Any) -> "FakeChatModel":
         _ = (tools, kwargs)
         return self.model_copy(update={"tools_bound": True})
-
-    def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
-        _ = (schema, kwargs)
-        if self.structured_responder is None:
-            raise RuntimeError("Structured output is not configured for this fake model.")
-        if inspect.iscoroutinefunction(self.structured_responder):
-            return RunnableLambda(lambda _msgs: None, afunc=self.structured_responder)
-        return RunnableLambda(self.structured_responder)
 
     def _generate(
         self,
@@ -53,46 +43,29 @@ class FakeChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=reply)])
 
 
-def test_direct_response_without_tools_skips_ui_pass() -> None:
-    structured_calls = 0
-
+def test_direct_markdown_response_without_tools_uses_single_call() -> None:
     def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
         assert tools_bound is True
         assert any(isinstance(msg, HumanMessage) for msg in messages)
-        return AIMessage(content="Hello! No job database is connected yet.")
+        return AIMessage(content="Hello! **No job database** is connected yet.")
 
-    def structured(messages: list[BaseMessage]) -> GeneralTurnMetadata:
-        _ = messages
-        nonlocal structured_calls
-        structured_calls += 1
-        return GeneralTurnMetadata(
-            ui_blocks=[
-                UIBlock(
-                    type="stat_grid",
-                    title="Agent Status",
-                    items=[UIStatItem(label="Database", value="Not connected")],
-                )
-            ],
-            next_prompts=["Custom prompt"],
-        )
-
-    llm = FakeChatModel(responder=responder, structured_responder=structured)
+    llm = FakeChatModel(responder=responder)
     graph = build_general_graph(llm)
 
     response = asyncio.run(run_chat_turn(graph, message="Hi there"))
 
+    assert len(llm.calls) == 1
     assert response.workflow == "general"
     assert response.status == "completed"
-    assert response.message == "Hello! No job database is connected yet."
+    assert response.message == "Hello! **No job database** is connected yet."
     assert response.tools_used == []
-    assert response.ui_blocks == []
+    assert response.blocks == [
+        MarkdownBlock(content="Hello! **No job database** is connected yet.")
+    ]
     assert response.next_prompts == DEFAULT_NEXT_PROMPTS
-    assert structured_calls == 0
 
 
-def test_tool_turn_triggers_smart_ui_generation() -> None:
-    structured_calls = 0
-
+def test_tool_turn_parses_mixed_markdown_openui_and_next_prompts_in_single_pass() -> None:
     def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
         _ = tools_bound
         tool_messages = [msg for msg in messages if isinstance(msg, ToolMessage)]
@@ -101,44 +74,69 @@ def test_tool_turn_triggers_smart_ui_generation() -> None:
                 content="",
                 tool_calls=[
                     {
-                        "name": "get_agent_info",
-                        "args": {},
-                        "id": "call_info",
+                        "name": "convert_salary_period",
+                        "args": {"amount": 65, "from_period": "hourly", "to_period": "annual"},
+                        "id": "call_salary",
                         "type": "tool_call",
                     }
                 ],
             )
-        return AIMessage(content="The agent is in v0.1 test mode with no database connected.")
-
-    def structured(messages: list[BaseMessage]) -> GeneralTurnMetadata:
-        _ = messages
-        nonlocal structured_calls
-        structured_calls += 1
-        return GeneralTurnMetadata(
-            ui_blocks=[
-                UIBlock(
-                    type="stat_grid",
-                    title="Agent Status",
-                    items=[UIStatItem(label="Database", value="Not connected")],
-                )
-            ],
-            next_prompts=["What is the current UTC time?", "Convert $65/hour to annual salary"],
+        return AIMessage(
+            content=(
+                "Here is the compensation breakdown:\n\n"
+                "```openui\n"
+                "root = Stack([cards])\n"
+                "cards = SnippetCardBlock([c1, c2])\n"
+                'c1 = SnippetCardItem("hr", IconText(Icon("clock", "time"), "neutral", "m", "Hourly", null, false, "horizontal"), BoldText("number", "$65.00"))\n'
+                'c2 = SnippetCardItem("yr", IconText(Icon("circle-dollar-sign", "finance"), "neutral", "m", "Annual", null, false, "horizontal"), BoldText("number", "$135,200"))\n'
+                "```\n\n"
+                "*Assumes 40 hrs/week x 52 weeks/year.*\n\n"
+                "```next_prompts\n"
+                "- Convert $135,200/year to monthly salary\n"
+                "- What is the current UTC time?\n"
+                "```"
+            )
         )
 
-    llm = FakeChatModel(responder=responder, structured_responder=structured)
+    llm = FakeChatModel(responder=responder)
     graph = build_general_graph(llm)
 
-    response = asyncio.run(run_chat_turn(graph, message="Check agent status"))
+    response = asyncio.run(run_chat_turn(graph, message="Convert $65/hour"))
 
-    assert structured_calls == 1
-    assert response.tools_used == ["get_agent_info"]
-    assert response.message == "The agent is in v0.1 test mode with no database connected."
-    assert len(response.ui_blocks) == 1
-    assert response.ui_blocks[0].items[0].label == "Database"
+    assert len(llm.calls) == 2
+    assert response.tools_used == ["convert_salary_period"]
+    assert response.message == (
+        "Here is the compensation breakdown:\n\n*Assumes 40 hrs/week x 52 weeks/year.*"
+    )
+    assert [block.type for block in response.blocks] == ["markdown", "openui", "markdown"]
+    assert isinstance(response.blocks[1], OpenUIBlock)
     assert response.next_prompts[:2] == [
+        "Convert $135,200/year to monthly salary",
         "What is the current UTC time?",
-        "Convert $65/hour to annual salary",
     ]
+
+
+def test_openui_only_reply_produces_single_openui_block() -> None:
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
+        return AIMessage(
+            content=(
+                "```openui\n"
+                "root = Stack([tbl])\n"
+                'tbl = Table([Col("Tool", ["get_agent_info"], "string")])\n'
+                "```"
+            )
+        )
+
+    llm = FakeChatModel(responder=responder)
+    graph = build_general_graph(llm)
+
+    response = asyncio.run(run_chat_turn(graph, message="Show tools table"))
+
+    assert len(response.blocks) == 1
+    assert isinstance(response.blocks[0], OpenUIBlock)
+    assert response.message.startswith("root = Stack([tbl])")
+    assert response.next_prompts == DEFAULT_NEXT_PROMPTS
 
 
 def test_empty_reply_on_second_turn_uses_fallback_not_turn_one() -> None:
@@ -157,7 +155,8 @@ def test_empty_reply_on_second_turn_uses_fallback_not_turn_one() -> None:
 
     turn2 = asyncio.run(run_chat_turn(graph, message="Second message", thread_id=turn1.thread_id))
     assert "Turn 1 unique reply." not in turn2.message
-    assert "could not generate a response" in turn2.message
+    assert turn2.message == FALLBACK_REPLY
+    assert turn2.blocks == [MarkdownBlock(content=FALLBACK_REPLY)]
 
 
 def test_react_tool_loop_and_multiturn_isolation() -> None:
@@ -283,54 +282,17 @@ def test_tool_error_is_handled_gracefully() -> None:
     turn = asyncio.run(run_chat_turn(graph, message="Convert -$10/hr"))
     assert turn.message == "Salary amount must be non-negative."
     assert turn.tools_used == ["convert_salary_period"]
+    assert turn.blocks == [MarkdownBlock(content="Salary amount must be non-negative.")]
 
 
-def test_structured_output_failure_falls_back_gracefully() -> None:
-    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
-        _ = tools_bound
-        tool_messages = [msg for msg in messages if isinstance(msg, ToolMessage)]
-        if not tool_messages:
-            return AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "get_agent_info",
-                        "args": {},
-                        "id": "call_fail_meta",
-                        "type": "tool_call",
-                    }
-                ],
-            )
-        return AIMessage(content="Tool reply preserved verbatim.")
-
-    def failing_structured(messages: list[BaseMessage]) -> GeneralTurnMetadata:
-        _ = messages
-        raise ValueError("JSON schema mode not supported")
-
-    llm = FakeChatModel(responder=responder, structured_responder=failing_structured)
-    graph = build_general_graph(llm)
-
-    turn = asyncio.run(run_chat_turn(graph, message="Status?"))
-    assert turn.tools_used == ["get_agent_info"]
-    assert turn.message == "Tool reply preserved verbatim."
-    assert turn.ui_blocks == []
-    assert turn.next_prompts == DEFAULT_NEXT_PROMPTS
-
-
-def test_structured_output_timeout_falls_back_gracefully() -> None:
+def test_malformed_openui_fence_falls_back_to_markdown_block() -> None:
     def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
         _ = (messages, tools_bound)
-        return AIMessage(content="| Role | Salary |\n| --- | --- |\n| Engineer | $120k |")
+        return AIMessage(content=("Summary\n\n```openui\nbroken openui without root\n```"))
 
-    async def slow_structured(messages: list[BaseMessage]) -> GeneralTurnMetadata:
-        _ = messages
-        await asyncio.sleep(0.2)
-        return GeneralTurnMetadata(ui_blocks=[], next_prompts=["Never reached"])
+    llm = FakeChatModel(responder=responder)
+    graph = build_general_graph(llm)
 
-    llm = FakeChatModel(responder=responder, structured_responder=slow_structured)
-    graph = build_general_graph(llm, metadata_timeout_seconds=0.05)
-
-    turn = asyncio.run(run_chat_turn(graph, message="Show table"))
-    assert "| Role | Salary |" in turn.message
-    assert turn.ui_blocks == []
+    turn = asyncio.run(run_chat_turn(graph, message="Test malformed"))
+    assert turn.blocks == [MarkdownBlock(content="Summary\n\nbroken openui without root")]
     assert turn.next_prompts == DEFAULT_NEXT_PROMPTS

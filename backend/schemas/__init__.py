@@ -3,15 +3,15 @@
 from schemas.chat import (
     ChatRequest,
     ChatResponse,
-    GeneralTurnMetadata,
-    UIBlock,
-    UIStatItem,
+    MarkdownBlock,
+    OpenUIBlock,
+    ResponseBlock,
 )
 
 __all__ = [
     "ChatRequest",
     "ChatResponse",
-    "GeneralTurnMetadata",
-    "UIBlock",
-    "UIStatItem",
+    "MarkdownBlock",
+    "OpenUIBlock",
+    "ResponseBlock",
 ]

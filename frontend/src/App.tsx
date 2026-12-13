@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ThemeProvider, useSystemThemeMode } from "@openuidev/react-ui";
 import { AlertCircle, Plus } from "lucide-react";
 
 import { sendChatMessage } from "@/api/chat";
 import { ChatComposer } from "@/components/ChatComposer";
 import { ChatMessageList, type ChatTurn } from "@/components/ChatMessageList";
 import { Button } from "@/components/ui/button";
+import { openuiDarkTheme, openuiLightTheme } from "@/lib/openui";
 
 export function App() {
   const [messages, setMessages] = useState<ChatTurn[]>([]);
@@ -85,52 +87,65 @@ export function App() {
     [threadId],
   );
 
+  const themeMode = useSystemThemeMode();
   const canReset = messages.length > 0 || threadId !== null || chatError !== null;
 
   return (
-    <main className="flex h-dvh flex-col">
-      <header className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-4 sm:px-6">
-        <div className="flex items-center justify-between gap-3 border-b pb-3">
-          <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+    <ThemeProvider
+      mode={themeMode}
+      lightTheme={openuiLightTheme}
+      darkTheme={openuiDarkTheme}
+    >
+      <div className="flex h-dvh flex-col bg-background text-foreground">
+        <header className="flex shrink-0 items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+          <h1 className="text-base font-semibold tracking-tight sm:text-lg">
             Job Market Intelligence
           </h1>
 
           {canReset && (
-            <Button type="button" variant="outline" size="sm" onClick={handleNewChat}>
-              <Plus data-icon="inline-start" />
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleNewChat}
+              className="rounded-full text-muted-foreground hover:text-foreground"
+            >
+              <Plus data-icon="inline-start" aria-hidden="true" />
               New chat
             </Button>
           )}
-        </div>
-      </header>
+        </header>
 
-      <ChatMessageList
-        messages={messages}
-        isSending={isSending}
-        onSelectPrompt={(prompt) => {
-          void handleSend(prompt);
-        }}
-      />
+        <main className="flex min-h-0 flex-1 flex-col">
+          <ChatMessageList
+            messages={messages}
+            isSending={isSending}
+            onSelectPrompt={(prompt) => {
+              void handleSend(prompt);
+            }}
+          />
 
-      <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pb-4 sm:px-6">
-        {chatError && (
-          <div
-            role="alert"
-            className="mb-3 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
-          >
-            <AlertCircle className="mt-0.5 size-4 shrink-0" />
-            <span className="break-words">{chatError}</span>
+          <div className="mx-auto w-full max-w-3xl shrink-0 space-y-2.5 px-4 pt-2 pb-4 sm:px-6 sm:pb-6">
+            {chatError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-2xl border border-transparent bg-destructive/10 px-4 py-2.5 text-xs text-destructive forced-colors:border-[CanvasText]"
+              >
+                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span className="break-words">{chatError}</span>
+              </div>
+            )}
+
+            <ChatComposer
+              isSending={isSending}
+              onSend={(message) => {
+                void handleSend(message);
+              }}
+            />
           </div>
-        )}
-
-        <ChatComposer
-          isSending={isSending}
-          onSend={(message) => {
-            void handleSend(message);
-          }}
-        />
+        </main>
       </div>
-    </main>
+    </ThemeProvider>
   );
 }
 

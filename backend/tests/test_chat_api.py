@@ -5,13 +5,11 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.runnables import RunnableLambda
 from pytest import MonkeyPatch
 
 from api.config import Settings
 from api.main import create_app
 from providers.llm import get_chat_model
-from schemas.chat import GeneralTurnMetadata
 
 
 class ApiFakeChatModel(BaseChatModel):
@@ -26,15 +24,6 @@ class ApiFakeChatModel(BaseChatModel):
     def bind_tools(self, tools: Any, **kwargs: Any) -> "ApiFakeChatModel":
         _ = (tools, kwargs)
         return self
-
-    def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
-        _ = (schema, kwargs)
-        return RunnableLambda(
-            lambda _messages: GeneralTurnMetadata(
-                ui_blocks=[],
-                next_prompts=["Ask about available tools", "Check current UTC time"],
-            )
-        )
 
     def _generate(
         self,
@@ -76,7 +65,19 @@ def test_chat_returns_200_and_maintains_thread_continuity(monkeypatch: MonkeyPat
                         }
                     ],
                 )
-            return AIMessage(content="Fetched live server UTC time.")
+            return AIMessage(
+                content=(
+                    "Fetched live server UTC time.\n\n"
+                    "```openui\n"
+                    "root = Stack([hdr])\n"
+                    'hdr = InlineHeader("Server Time", "UTC")\n'
+                    "```\n\n"
+                    "```next_prompts\n"
+                    "- Ask about available tools\n"
+                    "- Convert $65/hour to annual salary\n"
+                    "```"
+                )
+            )
 
         assert len(human_messages) == 2
         return AIMessage(content=f"Remembered turn 1: {human_messages[0].content}")
@@ -90,8 +91,18 @@ def test_chat_returns_200_and_maintains_thread_continuity(monkeypatch: MonkeyPat
     assert body1["workflow"] == "general"
     assert body1["status"] == "completed"
     assert body1["message"] == "Fetched live server UTC time."
+    assert body1["blocks"] == [
+        {"type": "markdown", "content": "Fetched live server UTC time."},
+        {
+            "type": "openui",
+            "content": 'root = Stack([hdr])\nhdr = InlineHeader("Server Time", "UTC")',
+        },
+    ]
     assert body1["tools_used"] == ["get_current_utc_time"]
-    assert len(body1["next_prompts"]) >= 2
+    assert body1["next_prompts"][:2] == [
+        "Ask about available tools",
+        "Convert $65/hour to annual salary",
+    ]
     assert body1["thread_id"]
 
     turn2 = client.post(
@@ -102,6 +113,9 @@ def test_chat_returns_200_and_maintains_thread_continuity(monkeypatch: MonkeyPat
     body2 = turn2.json()
     assert body2["thread_id"] == body1["thread_id"]
     assert body2["message"] == "Remembered turn 1: What time is it?"
+    assert body2["blocks"] == [
+        {"type": "markdown", "content": "Remembered turn 1: What time is it?"}
+    ]
     assert body2["tools_used"] == []
 
 

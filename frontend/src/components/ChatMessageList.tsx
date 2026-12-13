@@ -1,10 +1,9 @@
 import { useEffect, useRef } from "react";
-import { Loader2, Wrench } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
 import type { ChatResponse } from "@/api/chat";
-import { Badge } from "@/components/ui/badge";
+import { AssistantBlocks } from "@/components/AssistantBlocks";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export interface ChatTurn {
   id: string;
@@ -33,15 +32,19 @@ export function ChatMessageList({
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    bottomRef.current?.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "end",
+    });
   }, [messages.length, isSending]);
 
   if (messages.length === 0 && !isSending) {
     return (
       <div className="chat-scroller flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 py-8 text-center sm:px-6">
-        <div className="my-auto max-w-lg space-y-4">
+        <div className="my-auto w-full max-w-lg space-y-5">
           <div className="space-y-1.5">
-            <h2 className="text-xl font-medium">Hi! How can I help?</h2>
+            <h2 className="text-2xl font-medium tracking-tight">Hi! How can I help?</h2>
             <p className="text-sm text-muted-foreground">
               Ask about job openings, salaries, or career questions to get started.
             </p>
@@ -51,10 +54,11 @@ export function ChatMessageList({
               <Button
                 key={prompt}
                 type="button"
-                variant="outline"
+                variant="secondary"
                 size="sm"
                 disabled={isSending}
                 onClick={() => onSelectPrompt(prompt)}
+                className="h-auto rounded-full px-3.5 py-2 text-xs font-normal whitespace-normal text-secondary-foreground/85 hover:text-secondary-foreground"
               >
                 {prompt}
               </Button>
@@ -67,7 +71,7 @@ export function ChatMessageList({
 
   return (
     <div className="chat-scroller min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-3xl space-y-4 px-4 py-4 sm:px-6">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 pt-4 pb-8 sm:px-6">
         {messages.map((turn, index) => {
           const isLatestAssistant =
             turn.role === "assistant" && index === messages.length - 1 && !isSending;
@@ -75,7 +79,7 @@ export function ChatMessageList({
           if (turn.role === "user") {
             return (
               <div key={turn.id} className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl bg-primary px-4 py-2.5 text-sm whitespace-pre-wrap break-words text-primary-foreground">
+                <div className="max-w-[80%] rounded-3xl border border-transparent bg-secondary px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words text-secondary-foreground sm:max-w-[75%] forced-colors:border-[CanvasText]">
                   {turn.content}
                 </div>
               </div>
@@ -84,77 +88,26 @@ export function ChatMessageList({
 
           const response = turn.response;
           return (
-            <div key={turn.id} className="flex flex-col items-start gap-2.5">
-              <div className="w-full max-w-[92%] space-y-3 rounded-2xl border bg-card px-4 py-3 text-sm text-card-foreground shadow-xs">
-                {response && response.tools_used.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                      <Wrench className="size-3" />
-                      Tools:
-                    </span>
-                    {response.tools_used.map((toolName) => (
-                      <Badge key={toolName} variant="secondary">
-                        {toolName}
-                      </Badge>
-                    ))}
-                  </div>
-                )}
-
-                <div className="leading-relaxed whitespace-pre-wrap break-words">
-                  {turn.content}
-                </div>
-
-                {response && response.ui_blocks.length > 0 && (
-                  <div className="space-y-2 pt-1">
-                    {response.ui_blocks.map((block, blockIndex) => (
-                      <Card key={`${turn.id}-block-${blockIndex}`} size="sm">
-                        {block.title && (
-                          <CardHeader>
-                            <CardTitle>{block.title}</CardTitle>
-                          </CardHeader>
-                        )}
-                        <CardContent>
-                          <dl className="grid gap-2 sm:grid-cols-2">
-                            {block.items.map((item, itemIndex) => (
-                              <div
-                                key={`${turn.id}-item-${blockIndex}-${itemIndex}`}
-                                className="rounded-lg bg-muted/50 px-3 py-2"
-                              >
-                                <dt className="text-xs text-muted-foreground">
-                                  {item.label}
-                                </dt>
-                                <dd className="font-medium">{item.value}</dd>
-                              </div>
-                            ))}
-                          </dl>
-                        </CardContent>
-                      </Card>
-                    ))}
-                  </div>
-                )}
-
-                {response && (
-                  <details className="pt-1 text-xs text-muted-foreground">
-                    <summary className="cursor-pointer select-none hover:text-foreground">
-                      Inspect JSON
-                    </summary>
-                    <pre className="mt-2 max-h-60 overflow-x-auto rounded-lg bg-muted/60 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
-                      {JSON.stringify(response, null, 2)}
-                    </pre>
-                  </details>
-                )}
+            <div key={turn.id} className="flex flex-col items-start gap-3">
+              <div className="w-full min-w-0 text-[15px] text-foreground">
+                <AssistantBlocks
+                  blocks={response?.blocks ?? []}
+                  fallbackMessage={turn.content}
+                  onSelectPrompt={onSelectPrompt}
+                />
               </div>
 
               {isLatestAssistant && response && response.next_prompts.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pl-1">
+                <div className="flex flex-wrap gap-2 pt-0.5">
                   {response.next_prompts.map((prompt) => (
                     <Button
                       key={prompt}
                       type="button"
-                      variant="outline"
-                      size="xs"
+                      variant="secondary"
+                      size="sm"
                       disabled={isSending}
                       onClick={() => onSelectPrompt(prompt)}
+                      className="h-auto rounded-full px-3.5 py-1.5 text-xs font-normal whitespace-normal text-left text-secondary-foreground/85 hover:text-secondary-foreground"
                     >
                       {prompt}
                     </Button>
@@ -166,11 +119,13 @@ export function ChatMessageList({
         })}
 
         {isSending && (
-          <div role="status" aria-live="polite" className="flex justify-start">
-            <div className="inline-flex items-center gap-2 rounded-2xl border bg-muted/40 px-4 py-2.5 text-sm text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" />
-              <span>Thinking...</span>
-            </div>
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2 py-1 text-sm text-muted-foreground"
+          >
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            <span>Thinking…</span>
           </div>
         )}
 
