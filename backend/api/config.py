@@ -1,12 +1,12 @@
 import difflib
 import os
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Env prefixes owned by this app. Vars under these prefixes that look like
 # typos of known settings fail fast instead of being silently ignored.
-_TYPO_PREFIXES = ("LLM_", "CORS_")
+_TYPO_PREFIXES = ("LLM_", "CORS_", "DATABASE_")
 
 
 def _strip_typo_prefix(key: str) -> str:
@@ -39,6 +39,28 @@ class Settings(BaseSettings):
     # Must stay under the frontend's 60s request timeout so slow turns surface
     # the server's error instead of a client-side timeout nobody reads.
     chat_turn_timeout_seconds: float = Field(default=55.0, gt=0)
+
+    # Postgres connection string. Empty means no database: the app runs with
+    # an in-memory checkpointer and no pool.
+    database_url: str = ""
+    database_pool_min_size: int = Field(default=1, ge=1)
+    database_pool_max_size: int = Field(default=10, ge=1)
+
+    @field_validator("database_url")
+    @classmethod
+    def _validate_database_url(cls, value: str) -> str:
+        """Strip the URL and reject non-empty values with a non-Postgres scheme."""
+        stripped = value.strip()
+        if stripped and not stripped.startswith(("postgresql://", "postgres://")):
+            raise ValueError("DATABASE_URL must start with postgresql:// or postgres://.")
+        return stripped
+
+    @model_validator(mode="after")
+    def _validate_pool_bounds(self) -> "Settings":
+        """Reject pool sizing where the minimum exceeds the maximum."""
+        if self.database_pool_min_size > self.database_pool_max_size:
+            raise ValueError("DATABASE_POOL_MIN_SIZE must not exceed DATABASE_POOL_MAX_SIZE.")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -85,3 +107,13 @@ class Settings(BaseSettings):
     def resolved_llm_base_url(self) -> str:
         """Return the effective OpenAI-compatible base URL."""
         return self.llm_base_url.strip() or "https://api.openai.com/v1"
+
+    @property
+    def database_configured(self) -> bool:
+        """Return whether a Postgres database URL is configured."""
+        return bool(self.database_url.strip())
+
+    @property
+    def resolved_database_url(self) -> str:
+        """Return the effective Postgres connection string."""
+        return self.database_url.strip()

@@ -11,8 +11,8 @@ from api.main import create_app
 
 @pytest.fixture(autouse=True)
 def _clean_prefixed_env(monkeypatch: MonkeyPatch) -> None:
-    """Strip ambient LLM_*/CORS_* vars so each test starts from defaults."""
-    for key in [k for k in os.environ if k.upper().startswith(("LLM_", "CORS_"))]:
+    """Strip ambient LLM_*/CORS_*/DATABASE_* vars so each test starts from defaults."""
+    for key in [k for k in os.environ if k.upper().startswith(("LLM_", "CORS_", "DATABASE_"))]:
         monkeypatch.delenv(key, raising=False)
 
 
@@ -75,3 +75,46 @@ def test_dotenv_typo_rejected(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
     tmp_path.joinpath(".env").write_text("LLM_TIMEOU_SECONDS=5\n", encoding="utf-8")
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_database_defaults_to_unconfigured() -> None:
+    settings = Settings()
+    assert settings.database_url == ""
+    assert settings.database_configured is False
+    assert settings.database_pool_min_size == 1
+    assert settings.database_pool_max_size == 10
+
+
+def test_database_url_loads_from_env(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/jmi")
+    settings = Settings()
+    assert settings.database_configured is True
+    assert settings.resolved_database_url == "postgresql://postgres:postgres@localhost:5432/jmi"
+
+
+def test_blank_database_url_means_unconfigured(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "   ")
+    settings = Settings()
+    assert settings.database_url == ""
+    assert settings.database_configured is False
+
+
+def test_non_postgres_database_url_rejected() -> None:
+    with pytest.raises(ValidationError, match="DATABASE_URL"):
+        Settings(database_url="mysql://localhost/db")
+
+
+def test_pool_min_above_max_rejected() -> None:
+    with pytest.raises(ValidationError, match="DATABASE_POOL_MIN_SIZE"):
+        Settings(database_pool_min_size=5, database_pool_max_size=2)
+
+
+def test_database_typo_rejected_with_hint(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_UR", "postgresql://localhost/db")
+    with pytest.raises(ValidationError, match="did you mean DATABASE_URL"):
+        Settings()
+
+
+def test_foreign_database_prefixed_var_ignored(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_FOO", "1")
+    assert Settings().database_configured is False
