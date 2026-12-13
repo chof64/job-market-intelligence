@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Job Market Intelligence API"
-    cors_origins: str = "http://localhost:5173"
+    cors_origins: str = ""
 
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
