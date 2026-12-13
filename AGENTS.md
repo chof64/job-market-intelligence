@@ -92,7 +92,7 @@ Fallback LangGraph workflow for messages that do not map to the Market Intellige
   - **Retention / Cleanup:** Automatically purge sessions (and associated history/checkpoints) older than **7 days** since the last user interaction.
 - **OpenUI & Next-Prompt Suggestions:**
   - Treat the backend's structured Pydantic payloads as the source of truth for numbers and metrics—never let UI generation invent or alter computed stats.
-  - Render clarifying questions interactively (choices/inputs) and market data as clean visual components (with raw JSON/Markdown inspection available).
+  - Render clarifying questions interactively (choices/inputs) and market data as clean visual components.
   - Append 2–3 contextual **next-prompt suggestions** at the end of assistant turns to guide exploration.
 
 ---
