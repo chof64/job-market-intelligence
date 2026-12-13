@@ -84,7 +84,7 @@ Available Components:
 
 Example 1 — Quick conversational reply:
 root = Card([body])
-body = TextContent("I can help with job-market questions — roles and demand, compensation, skills, and comparing offers. Tell me a role and location to start, or ask for a salary conversion.")
+body = TextContent("I can help with job-market questions — roles and demand, compensation, skills, and comparing offers. Ask for a salary conversion or help comparing two offers to start.")
 
 ```next_prompts
 What job market questions can you answer?
@@ -147,7 +147,7 @@ What job market questions can you answer?
 
 Example 4 — Out-of-scope decline (jobs and job market only):
 root = Card([body])
-body = TextContent("I can't help with that — I only cover jobs and the job market (roles, hiring demand, compensation, and skills). Tell me a role and location and I'll dig in from there.")
+body = TextContent("I can't help with that — I only cover jobs and the job market (roles, hiring demand, compensation, and skills). Ask for a salary conversion or help comparing two offers instead.")
 
 ```next_prompts
 What job market questions can you answer?
