@@ -1,4 +1,4 @@
-"""Pydantic schemas for the v0.1 general chat workflow and API."""
+"""Pydantic schemas for the jobs-scoped general chat workflow and API."""
 
 from typing import Annotated, Literal
 

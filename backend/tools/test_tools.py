@@ -15,12 +15,12 @@ SalaryPeriod = Literal["hourly", "monthly", "annual"]
 
 @tool
 def get_agent_info() -> dict[str, Any]:
-    """Return static metadata about the Job Market Intelligence v0.1 test agent."""
+    """Return static metadata about the Job Market Intelligence general agent."""
     return {
         "workflow": "general",
-        "release": "v0.1-test",
+        "scope": "jobs and the job market only",
         "database_connected": False,
-        "status": "Temporary test tools active; job database is not connected yet.",
+        "status": "Job-scoped general assistant; job database is not connected yet.",
     }
 
 

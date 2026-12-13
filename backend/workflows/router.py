@@ -13,7 +13,11 @@ _BLOCKS_ADAPTER = TypeAdapter(list[ResponseBlock])
 
 
 def route_intent(message: str) -> Literal["general"]:
-    """Route incoming messages to the active workflow (v0.1 always uses general)."""
+    """Route incoming messages to the jobs-scoped general catch-all workflow.
+
+    New dedicated workflows plug in here as peers; unmapped messages always
+    fall through to "general".
+    """
     _ = message
     return "general"
 

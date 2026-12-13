@@ -1,12 +1,22 @@
 import asyncio
 import json
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 
 from schemas.chat import MarkdownBlock, OpenUIBlock
 from tests.conftest import FakeChatModel
 from workflows.general import build_general_graph
-from workflows.general.nodes import DEFAULT_NEXT_PROMPTS
+from workflows.general.nodes import (
+    DEFAULT_NEXT_PROMPTS,
+    SYSTEM_PROMPT,
+    TOOL_LIMIT_GUIDANCE,
+)
 from workflows.general.parser import FALLBACK_REPLY
 from workflows.router import run_chat_turn
 
@@ -309,6 +319,42 @@ def test_tool_error_is_handled_gracefully() -> None:
     assert turn.message == "Salary amount must be non-negative."
     assert turn.tools_used == ["convert_salary_period"]
     assert turn.blocks == [MarkdownBlock(content="Salary amount must be non-negative.")]
+
+
+def test_system_prompt_is_jobs_scoped_with_guardrails() -> None:
+    assert "jobs and the job market only" in SYSTEM_PROMPT
+    assert "OUT OF SCOPE" in SYSTEM_PROMPT
+    assert "politely decline" in SYSTEM_PROMPT
+    assert "never invent or fabricate" in SYSTEM_PROMPT
+    assert "root = Card(" in SYSTEM_PROMPT
+    assert "```next_prompts" in SYSTEM_PROMPT
+
+
+def test_default_next_prompts_are_jobs_scoped() -> None:
+    assert len(DEFAULT_NEXT_PROMPTS) == 3
+    assert all(prompt.strip() for prompt in DEFAULT_NEXT_PROMPTS)
+    assert not any("UTC time" in prompt for prompt in DEFAULT_NEXT_PROMPTS)
+
+
+def test_tool_limit_guidance_reaches_model_when_cap_is_zero() -> None:
+    seen: dict[str, bool] = {}
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        assert tools_bound is False
+        seen["limit_guidance"] = any(
+            isinstance(msg, SystemMessage) and msg.content == TOOL_LIMIT_GUIDANCE
+            for msg in messages
+        )
+        return AIMessage(content="Answered without tools.")
+
+    llm = FakeChatModel(responder=responder)
+    graph = build_general_graph(llm)
+
+    response = asyncio.run(run_chat_turn(graph, message="Hi", max_tool_steps=0))
+
+    assert seen["limit_guidance"] is True
+    assert response.message == "Answered without tools."
+    assert response.tools_used == []
 
 
 def test_malformed_openui_fence_falls_back_to_markdown_block() -> None:
