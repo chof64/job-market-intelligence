@@ -89,7 +89,7 @@ export function ChatMessageList({
           const response = turn.response;
           return (
             <div key={turn.id} className="flex flex-col items-start gap-3">
-              <div className="jmi-enter-assistant w-full min-w-0 text-[15px] text-foreground">
+              <div className="jmi-enter jmi-enter-assistant w-full min-w-0 text-[15px] text-foreground">
                 <AssistantBlocks
                   blocks={response?.blocks ?? []}
                   fallbackMessage={turn.content}
@@ -98,7 +98,7 @@ export function ChatMessageList({
               </div>
 
               {isLatestAssistant && response && response.next_prompts.length > 0 && (
-                <div className="jmi-enter-prompts flex flex-wrap gap-2.5 pt-3">
+                <div className="jmi-enter jmi-enter-prompts flex flex-wrap gap-2.5 pt-3">
                   {response.next_prompts.map((prompt) => (
                     <Button
                       key={prompt}
@@ -122,7 +122,7 @@ export function ChatMessageList({
           <div
             role="status"
             aria-live="polite"
-            className="jmi-enter-status flex items-center gap-2 py-1 text-sm text-muted-foreground"
+            className="jmi-enter flex items-center gap-2 py-1 text-sm text-muted-foreground"
           >
             <Loader2 className="size-4 motion-safe:animate-spin" aria-hidden="true" />
             <span>Thinking…</span>

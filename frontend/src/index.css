@@ -206,7 +206,7 @@
 
 .jmi-welcome-chip {
   --enter-y: 6px;
-  animation: jmi-rise-in 200ms var(--ease-out) var(--enter-delay, 0ms) backwards;
+  animation: jmi-rise-in 200ms var(--ease-out) var(--enter-delay, 125ms) backwards;
 }
 
 .jmi-welcome-chip:nth-child(1) {
@@ -221,74 +221,36 @@
   --enter-delay: 105ms;
 }
 
-.jmi-welcome-chip:nth-child(n + 4) {
-  --enter-delay: 125ms;
+.jmi-enter {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--enter-duration, 180ms) var(--ease-out) var(--enter-delay, 0ms),
+    transform var(--enter-duration, 180ms) var(--ease-out) var(--enter-delay, 0ms);
 }
 
 .jmi-enter-assistant {
-  opacity: 1;
-  transform: none;
-  transition:
-    opacity 220ms var(--ease-out),
-    transform 220ms var(--ease-out);
+  --enter-duration: 220ms;
+  --enter-from: translateY(6px);
 }
 
 .jmi-enter-prompts {
-  opacity: 1;
-  transform: none;
-  transition:
-    opacity 180ms var(--ease-out) 50ms,
-    transform 180ms var(--ease-out) 50ms;
-}
-
-.jmi-enter-status {
-  opacity: 1;
-  transform: none;
-  transition:
-    opacity 180ms var(--ease-out),
-    transform 180ms var(--ease-out);
+  --enter-delay: 50ms;
 }
 
 .jmi-enter-alert {
-  opacity: 1;
-  transform: none;
-  transition:
-    opacity 200ms var(--ease-out),
-    transform 200ms var(--ease-out);
+  --enter-duration: 200ms;
+  --enter-from: translateY(6px) scale(0.98);
 }
 
 .jmi-enter-pop {
-  opacity: 1;
-  transform: none;
-  transition:
-    opacity 180ms var(--ease-out),
-    transform 180ms var(--ease-out);
+  --enter-from: scale(0.96);
 }
 
 @starting-style {
-  .jmi-enter-assistant {
+  .jmi-enter {
     opacity: 0;
-    transform: translateY(6px);
-  }
-
-  .jmi-enter-prompts {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-
-  .jmi-enter-status {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-
-  .jmi-enter-alert {
-    opacity: 0;
-    transform: translateY(6px) scale(0.98);
-  }
-
-  .jmi-enter-pop {
-    opacity: 0;
-    transform: scale(0.96);
+    transform: var(--enter-from, translateY(4px));
   }
 }
 
@@ -300,20 +262,12 @@
     animation-delay: 0ms;
   }
 
-  .jmi-enter-assistant,
-  .jmi-enter-prompts,
-  .jmi-enter-status,
-  .jmi-enter-alert,
-  .jmi-enter-pop {
+  .jmi-enter {
     transition: opacity 150ms var(--ease-out);
   }
 
   @starting-style {
-    .jmi-enter-assistant,
-    .jmi-enter-prompts,
-    .jmi-enter-status,
-    .jmi-enter-alert,
-    .jmi-enter-pop {
+    .jmi-enter {
       transform: none;
     }
   }

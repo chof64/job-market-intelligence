@@ -103,7 +103,7 @@ export function App() {
           </h1>
 
           {canReset && (
-            <div className="jmi-enter-pop inline-flex">
+            <div className="jmi-enter jmi-enter-pop inline-flex">
               <Button
                 type="button"
                 variant="ghost"
@@ -131,7 +131,7 @@ export function App() {
             {chatError && (
               <div
                 role="alert"
-                className="jmi-enter-alert flex items-start gap-2 rounded-2xl border border-transparent bg-destructive/10 px-4 py-2.5 text-xs text-destructive forced-colors:border-[CanvasText]"
+                className="jmi-enter jmi-enter-alert flex items-start gap-2 rounded-2xl border border-transparent bg-destructive/10 px-4 py-2.5 text-xs text-destructive forced-colors:border-[CanvasText]"
               >
                 <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span className="break-words">{chatError}</span>
