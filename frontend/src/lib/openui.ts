@@ -32,6 +32,9 @@ const NEXT_PROMPTS_FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*next[-_]prompts(?:\
 const OPENUI_FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*openui(?:-lang)?(?:\s|$)/im;
 const CLOSING_FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/;
 const BARE_OPENUI_ROOT_RE = /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m;
+const STREAM_HOLD_COMPONENT_RE =
+  /\b(Tabs|SectionBlock|Accordion|SnippetCardBlock|OverviewCardBlock|ContextCardBlock|Table|EntityList|Form|BarChart|HorizontalBarChart|LineChart|AreaChart|PieChart|SingleStackedBarChart)\s*\(/;
+const DOUBLE_QUOTED_STRING_RE = /"(?:[^"\\\n]|\\.)*"/g;
 // Strict prefixes of `root = Card` / `root = Stack`: the stream is becoming
 // OpenUI but the Renderer has nothing to parse yet.
 const OPENUI_PENDING_PREFIX_RE = /^r(o(o(t(\s*(=(\s*[A-Za-z]*)?)?)?)?)?)?$/;
@@ -98,6 +101,17 @@ export function isStreamViewEmpty(raw: string): boolean {
     return openuiCode.trim() === "";
   }
   return stripNextPromptsFence(raw).trim() === "";
+}
+
+/**
+ * True when partially streamed OpenUI code contains structural components
+ * (tabs, grids, tables, charts, forms) that reshape on every partial parse.
+ * The streaming view holds these as a skeleton until the turn completes;
+ * simple prose programs still render progressively.
+ */
+export function shouldHoldStreamingRender(code: string): boolean {
+  // Strip complete string literals so prose mentioning e.g. "Tabs(" never holds.
+  return STREAM_HOLD_COMPONENT_RE.test(code.replace(DOUBLE_QUOTED_STRING_RE, '""'));
 }
 
 /** Validate that OpenUI code parses into a usable tree without unrecoverable syntax errors. */

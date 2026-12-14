@@ -1,9 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 import type { ChatResponse } from "@/api/chat";
 import { AssistantBlocks, StreamingAssistantView } from "@/components/AssistantBlocks";
 import { Button } from "@/components/ui/button";
-import { isStreamViewEmpty } from "@/lib/openui";
+import {
+  extractStreamableOpenUI,
+  isStreamViewEmpty,
+  shouldHoldStreamingRender,
+} from "@/lib/openui";
 
 export interface ChatTurn {
   id: string;
@@ -28,22 +32,51 @@ const STARTER_PROMPTS = [
   "How do I compare two salary offers?",
 ];
 
+/** Distance from the bottom (px) within which autoscroll stays pinned. */
+const SCROLL_STICK_THRESHOLD_PX = 48;
+
 export function ChatMessageList({
   messages,
   isSending,
   onSelectPrompt,
 }: ChatMessageListProps) {
+  const scrollerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  // True while the user sits at the bottom; scrolling up pauses autoscroll so
+  // token-by-token growth never yanks the viewport.
+  const stickToBottomRef = useRef(true);
+  const prevLengthRef = useRef(messages.length);
   const isStreaming = messages.some((turn) => turn.streaming);
   const streamedLength = messages.reduce((total, turn) => total + (turn.streamText?.length ?? 0), 0);
 
+  const handleScrollerScroll = useCallback(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) {
+      return;
+    }
+    stickToBottomRef.current =
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <
+      SCROLL_STICK_THRESHOLD_PX;
+  }, []);
+
   useEffect(() => {
-    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    bottomRef.current?.scrollIntoView({
-      // Token-by-token growth scrolls instantly; queued smooth scrolls lag the stream.
-      behavior: prefersReducedMotion || isStreaming ? "auto" : "smooth",
-      block: "end",
+    // New turns always scroll into view; streaming growth only pins when the
+    // user is already at the bottom. requestAnimationFrame coalesces the
+    // per-token effect runs into one scroll per frame.
+    const lengthChanged = prevLengthRef.current !== messages.length;
+    prevLengthRef.current = messages.length;
+    if (!lengthChanged && !stickToBottomRef.current) {
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      bottomRef.current?.scrollIntoView({
+        // Token-by-token growth scrolls instantly; queued smooth scrolls lag the stream.
+        behavior: prefersReducedMotion || isStreaming ? "auto" : "smooth",
+        block: "end",
+      });
     });
+    return () => cancelAnimationFrame(frame);
   }, [messages.length, isSending, isStreaming, streamedLength]);
 
   if (messages.length === 0 && !isSending) {
@@ -77,7 +110,11 @@ export function ChatMessageList({
   }
 
   return (
-    <div className="chat-scroller min-h-0 flex-1 overflow-y-auto">
+    <div
+      ref={scrollerRef}
+      onScroll={handleScrollerScroll}
+      className="chat-scroller min-h-0 flex-1 overflow-y-auto"
+    >
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 pt-4 pb-8 sm:px-6">
         {messages.map((turn, index) => {
           const isLatestAssistant =
@@ -98,7 +135,15 @@ export function ChatMessageList({
             // unopened fence renders nothing yet); keep the status line until
             // something actually shows.
             const hasStreamedText = !isStreamViewEmpty(turn.streamText ?? "");
-            const statusLine = turn.status?.trim() || (!hasStreamedText ? "Generating…" : null);
+            const streamOpenUI = extractStreamableOpenUI(turn.streamText ?? "");
+            // Structural components render as a skeleton until the turn
+            // completes, so keep "Generating…" under it.
+            const heldForStructure =
+              streamOpenUI !== null &&
+              streamOpenUI.trim() !== "" &&
+              shouldHoldStreamingRender(streamOpenUI);
+            const statusLine =
+              turn.status?.trim() || (!hasStreamedText || heldForStructure ? "Generating…" : null);
             return (
               <div key={turn.id} className="flex flex-col items-start gap-3">
                 {hasStreamedText && (

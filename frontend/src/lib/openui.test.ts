@@ -7,6 +7,7 @@ import {
   formatOpenUIActionPrompt,
   isStreamViewEmpty,
   normalizeOpenUICode,
+  shouldHoldStreamingRender,
   stripNextPromptsFence,
 } from "./openui";
 
@@ -134,6 +135,35 @@ describe("extractStreamableOpenUI", () => {
     expect(isStreamViewEmpty("Hello **there**")).toBe(false);
     expect(isStreamViewEmpty("root = Card([t])")).toBe(false);
     expect(isStreamViewEmpty("Intro\n\n```openui\nroot = Card([t])")).toBe(false);
+  });
+});
+
+describe("shouldHoldStreamingRender", () => {
+  test("holds tabs, grids, tables, charts, and forms while streaming", () => {
+    expect(shouldHoldStreamingRender("root = Card([t])\ntabs = Tabs([t1])")).toBe(true);
+    expect(shouldHoldStreamingRender("root = Card([c])\nc = SnippetCardBlock([c1, c2])")).toBe(
+      true,
+    );
+    expect(shouldHoldStreamingRender("root = Card([t])\nt = Table([c1])")).toBe(true);
+    expect(shouldHoldStreamingRender('root = Card([c])\nc = BarChart(l, [s], "grouped")')).toBe(
+      true,
+    );
+    expect(shouldHoldStreamingRender("root = Card([f])\nf = Form(n, b, fields)")).toBe(true);
+  });
+
+  test("allows simple prose programs to render progressively", () => {
+    expect(shouldHoldStreamingRender('root = Card([t])\nt = TextContent("Hello")')).toBe(false);
+    expect(
+      shouldHoldStreamingRender(
+        'root = Card([h, t])\nh = CardHeader("Hi")\nt = TextContent("ok")',
+      ),
+    ).toBe(false);
+  });
+
+  test("ignores component names inside string literals", () => {
+    expect(
+      shouldHoldStreamingRender('root = Card([t])\nt = TextContent("Use Tabs( for views")'),
+    ).toBe(false);
   });
 });
 
