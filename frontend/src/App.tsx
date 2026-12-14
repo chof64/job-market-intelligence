@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ThemeProvider, useSystemThemeMode } from "@openuidev/react-ui";
 import { AlertCircle, Plus } from "lucide-react";
 
-import { sendChatMessage } from "@/api/chat";
+import { streamChatMessage } from "@/api/chat";
 import { ChatComposer } from "@/components/ChatComposer";
 import { ChatMessageList, type ChatTurn } from "@/components/ChatMessageList";
 import { Button } from "@/components/ui/button";
@@ -45,14 +45,54 @@ export function App() {
         role: "user",
         content: text,
       };
+      const assistantTurnId = `turn-${++nextTurnIdRef.current}`;
+      const streamingTurn: ChatTurn = {
+        id: assistantTurnId,
+        role: "assistant",
+        content: "",
+        streaming: true,
+        streamText: "",
+        streamMsg: 0,
+        status: null,
+      };
 
       setChatError(null);
       setIsSending(true);
-      setMessages((prev) => [...prev, userTurn]);
+      setMessages((prev) => [...prev, userTurn, streamingTurn]);
 
       try {
-        const response = await sendChatMessage(
+        const response = await streamChatMessage(
           { message: text, thread_id: threadId },
+          {
+            onToken: ({ text: delta, msg }) => {
+              if (controller.signal.aborted) {
+                return;
+              }
+              setMessages((prev) =>
+                prev.map((turn) => {
+                  if (turn.id !== assistantTurnId) {
+                    return turn;
+                  }
+                  // A new message index replaces earlier streamed text (for
+                  // example a tool-call preamble giving way to the answer).
+                  if (msg !== (turn.streamMsg ?? 0)) {
+                    return { ...turn, streamText: delta, streamMsg: msg };
+                  }
+                  return { ...turn, streamText: (turn.streamText ?? "") + delta };
+                }),
+              );
+            },
+            onStatus: (status) => {
+              if (controller.signal.aborted) {
+                return;
+              }
+              setMessages((prev) =>
+                prev.map((turn) =>
+                  turn.id === assistantTurnId ? { ...turn, status: status.message } : turn,
+                ),
+              );
+            },
+          },
           controller.signal,
         );
         if (controller.signal.aborted) {
@@ -60,16 +100,17 @@ export function App() {
         }
         setThreadId(response.thread_id);
         const assistantTurn: ChatTurn = {
-          id: `turn-${++nextTurnIdRef.current}`,
+          id: assistantTurnId,
           role: "assistant",
           content: response.message,
           response,
         };
-        setMessages((prev) => [...prev, assistantTurn]);
+        setMessages((prev) => prev.map((turn) => (turn.id === assistantTurnId ? assistantTurn : turn)));
       } catch (err: unknown) {
         if (controller.signal.aborted) {
           return;
         }
+        setMessages((prev) => prev.filter((turn) => turn.id !== assistantTurnId));
         const message =
           err instanceof Error ? err.message : "Failed to get a response from the chat agent.";
         setChatError(message);

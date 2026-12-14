@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 process.env.VITE_API_BASE_URL = "https://api.example.test";
 
-const { CHAT_IDLE_TIMEOUT_MS, sendChatMessage } = await import("./chat");
+const { CHAT_IDLE_TIMEOUT_MS, sendChatMessage, streamChatMessage } = await import("./chat");
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -178,6 +178,111 @@ describe("sendChatMessage", () => {
     }).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(DOMException);
     expect((error as DOMException).name).toBe("AbortError");
+  });
+});
+
+describe("streamChatMessage", () => {
+  test("emits started, token, and status callbacks before resolving complete", async () => {
+    mockFetch(
+      new Response(
+        streamOf([
+          frame("started", { thread_id: "thread-1", workflow: "general" }),
+          frame("token", { text: "Hello ", msg: 0 }),
+          frame("status", { message: "Using convert_salary_period…", tools: ["convert_salary_period"] }),
+          frame("token", { text: "there", msg: 0 }),
+          frame("complete", completePayload),
+        ]),
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      ),
+    );
+
+    const seen: string[] = [];
+    const response = await streamChatMessage(
+      { message: "Hi", thread_id: null },
+      {
+        onStarted: (event) => seen.push(`started:${event.thread_id}:${event.workflow}`),
+        onToken: (event) => seen.push(`token:${event.msg}:${event.text}`),
+        onStatus: (event) => seen.push(`status:${event.message}:${event.tools.join(",")}`),
+      },
+    );
+
+    expect(seen).toEqual([
+      "started:thread-1:general",
+      "token:0:Hello ",
+      "status:Using convert_salary_period…:convert_salary_period",
+      "token:0:there",
+    ]);
+    expect(response).toEqual(completePayload);
+  });
+
+  test("forwards later message indexes so new messages replace earlier text", async () => {
+    mockFetch(
+      new Response(
+        streamOf([
+          frame("token", { text: "Let me check.", msg: 0 }),
+          frame("token", { text: "Checked.", msg: 1 }),
+          frame("complete", completePayload),
+        ]),
+        { status: 200 },
+      ),
+    );
+
+    const tokens: Array<{ text: string; msg: number }> = [];
+    await streamChatMessage({ message: "Hi" }, { onToken: (event) => tokens.push(event) });
+
+    expect(tokens).toEqual([
+      { text: "Let me check.", msg: 0 },
+      { text: "Checked.", msg: 1 },
+    ]);
+  });
+
+  test("skips malformed progress frames without ending the stream", async () => {
+    mockFetch(
+      new Response(
+        streamOf([
+          frame("token", { text: 42, msg: 0 }),
+          frame("status", { tools: [] }),
+          frame("token", { text: "ok", msg: 0 }),
+          frame("complete", completePayload),
+        ]),
+        { status: 200 },
+      ),
+    );
+
+    const tokens: string[] = [];
+    const statuses: string[] = [];
+    const response = await streamChatMessage(
+      { message: "Hi" },
+      {
+        onToken: (event) => tokens.push(event.text),
+        onStatus: (event) => statuses.push(event.message),
+      },
+    );
+
+    expect(tokens).toEqual(["ok"]);
+    expect(statuses).toEqual([]);
+    expect(response).toEqual(completePayload);
+  });
+
+  test("still surfaces error frames that arrive after tokens", async () => {
+    mockFetch(
+      new Response(
+        streamOf([
+          frame("token", { text: "partial", msg: 0 }),
+          frame("error", { status: 502, detail: "boom" }),
+        ]),
+        { status: 200 },
+      ),
+    );
+
+    const tokens: string[] = [];
+    const error = await streamChatMessage(
+      { message: "Hi" },
+      { onToken: (event) => tokens.push(event.text) },
+    ).catch((err: unknown) => err);
+
+    expect(tokens).toEqual(["partial"]);
+    expect((error as Error).message).toBe("boom");
   });
 });
 

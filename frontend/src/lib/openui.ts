@@ -28,10 +28,76 @@ const openuiParser = createParser(openuiChatLibrary.toJSONSchema(), openuiChatLi
 
 const ROOT_STACK_SINGLE_ARG_RE = /^(\s*root\s*=\s*)Stack(\s*\(\s*\[[^\]]*\]\s*\))/m;
 const SELECTED_ITEM_SUFFIX_RE = /(?:^|\n)Selected item:\s*(\{[\s\S]*\})\s*$/;
+const NEXT_PROMPTS_FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*next[-_]prompts(?:\s|$)/im;
+const OPENUI_FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*openui(?:-lang)?(?:\s|$)/im;
+const CLOSING_FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/;
+const BARE_OPENUI_ROOT_RE = /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m;
+// Strict prefixes of `root = Card` / `root = Stack`: the stream is becoming
+// OpenUI but the Renderer has nothing to parse yet.
+const OPENUI_PENDING_PREFIX_RE = /^r(o(o(t(\s*(=(\s*[A-Za-z]*)?)?)?)?)?)?$/;
 
 /** Rewrite a single-argument `root = Stack([...])` to `root = Card([...])` for openuiChatLibrary. */
 export function normalizeOpenUICode(code: string): string {
   return code.replace(ROOT_STACK_SINGLE_ARG_RE, "$1Card$2");
+}
+
+/**
+ * Cut a raw assistant stream at the start of its trailing next-prompts fence.
+ * The fence would break progressive OpenUI parsing, so the streaming view
+ * never sees it; the completed turn renders prompts as chips instead.
+ */
+export function stripNextPromptsFence(raw: string): string {
+  const match = NEXT_PROMPTS_FENCE_RE.exec(raw);
+  if (match?.index === undefined) {
+    return raw;
+  }
+  return raw.slice(0, match.index).trimEnd();
+}
+
+/**
+ * Extract renderable OpenUI code from a partially streamed assistant reply.
+ * Returns the program body for bare `root = ...` output or fenced OpenUI
+ * (up to its closing fence when the stream already passed it), or null when
+ * the stream holds prose that should render as Markdown instead.
+ */
+export function extractStreamableOpenUI(raw: string): string | null {
+  const text = stripNextPromptsFence(raw);
+  const fence = OPENUI_FENCE_RE.exec(text);
+  if (fence?.index !== undefined) {
+    // The opening match may already include its line break via \s.
+    const afterFence = fence.index + fence[0].length;
+    let bodyText: string;
+    if (fence[0].endsWith("\n")) {
+      bodyText = text.slice(afterFence);
+    } else {
+      const newlineAt = text.indexOf("\n", afterFence);
+      bodyText = newlineAt === -1 ? "" : text.slice(newlineAt + 1);
+    }
+    const lines = bodyText ? bodyText.split("\n") : [];
+    // Keep lines up to the first closing fence; later prose belongs to other
+    // blocks that the completed turn renders separately.
+    const firstClosing = lines.findIndex((line) => CLOSING_FENCE_RE.test(line));
+    const body = (firstClosing === -1 ? lines : lines.slice(0, firstClosing))
+      .join("\n")
+      .trimEnd();
+    return body;
+  }
+  if (BARE_OPENUI_ROOT_RE.test(text)) {
+    return text.trimEnd();
+  }
+  if (OPENUI_PENDING_PREFIX_RE.test(text.trimStart())) {
+    return "";
+  }
+  return null;
+}
+
+/** True when the streaming view renders nothing yet for this raw text. */
+export function isStreamViewEmpty(raw: string): boolean {
+  const openuiCode = extractStreamableOpenUI(raw);
+  if (openuiCode !== null) {
+    return openuiCode.trim() === "";
+  }
+  return stripNextPromptsFence(raw).trim() === "";
 }
 
 /** Validate that OpenUI code parses into a usable tree without unrecoverable syntax errors. */

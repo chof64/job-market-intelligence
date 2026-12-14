@@ -29,6 +29,28 @@ export interface SendChatMessageOptions {
   idleTimeoutMs?: number;
 }
 
+export interface ChatStartedEvent {
+  thread_id: string;
+  workflow: string;
+}
+
+export interface ChatTokenEvent {
+  text: string;
+  /** Per-turn assistant message index; a new value replaces earlier streamed text. */
+  msg: number;
+}
+
+export interface ChatStatusEvent {
+  message: string;
+  tools: string[];
+}
+
+export interface StreamChatMessageCallbacks {
+  onStarted?: (event: ChatStartedEvent) => void;
+  onToken?: (event: ChatTokenEvent) => void;
+  onStatus?: (event: ChatStatusEvent) => void;
+}
+
 interface SseFrame {
   event: string;
   data: unknown;
@@ -93,8 +115,45 @@ function readStreamErrorMessage(data: unknown): string {
   return "Chat stream ended with an error.";
 }
 
-export async function sendChatMessage(
+function asStartedEvent(data: unknown): ChatStartedEvent | null {
+  if (typeof data !== "object" || data === null) {
+    return null;
+  }
+  const record = data as { thread_id?: unknown; workflow?: unknown };
+  if (typeof record.thread_id !== "string" || typeof record.workflow !== "string") {
+    return null;
+  }
+  return { thread_id: record.thread_id, workflow: record.workflow };
+}
+
+function asTokenEvent(data: unknown): ChatTokenEvent | null {
+  if (typeof data !== "object" || data === null) {
+    return null;
+  }
+  const record = data as { text?: unknown; msg?: unknown };
+  if (typeof record.text !== "string" || typeof record.msg !== "number") {
+    return null;
+  }
+  return { text: record.text, msg: record.msg };
+}
+
+function asStatusEvent(data: unknown): ChatStatusEvent | null {
+  if (typeof data !== "object" || data === null) {
+    return null;
+  }
+  const record = data as { message?: unknown; tools?: unknown };
+  if (typeof record.message !== "string") {
+    return null;
+  }
+  const tools = Array.isArray(record.tools)
+    ? record.tools.filter((tool): tool is string => typeof tool === "string")
+    : [];
+  return { message: record.message, tools };
+}
+
+export async function streamChatMessage(
   payload: ChatRequestPayload,
+  callbacks: StreamChatMessageCallbacks = {},
   signal?: AbortSignal,
   options?: SendChatMessageOptions,
 ): Promise<ChatResponse> {
@@ -169,7 +228,23 @@ export async function sendChatMessage(
         if (frame?.event === "error") {
           throw new Error(readStreamErrorMessage(frame.data));
         }
-        // started/ping frames carry liveness only.
+        if (frame?.event === "started") {
+          const started = asStartedEvent(frame.data);
+          if (started) {
+            callbacks.onStarted?.(started);
+          }
+        } else if (frame?.event === "token") {
+          const token = asTokenEvent(frame.data);
+          if (token) {
+            callbacks.onToken?.(token);
+          }
+        } else if (frame?.event === "status") {
+          const status = asStatusEvent(frame.data);
+          if (status) {
+            callbacks.onStatus?.(status);
+          }
+        }
+        // ping frames carry liveness only; malformed progress frames are skipped.
         boundary = buffer.indexOf("\n\n");
       }
     }
@@ -190,4 +265,12 @@ export async function sendChatMessage(
     throw new DOMException("The chat request was aborted.", "AbortError");
   }
   throw new Error("Chat stream ended unexpectedly.");
+}
+
+export async function sendChatMessage(
+  payload: ChatRequestPayload,
+  signal?: AbortSignal,
+  options?: SendChatMessageOptions,
+): Promise<ChatResponse> {
+  return streamChatMessage(payload, {}, signal, options);
 }

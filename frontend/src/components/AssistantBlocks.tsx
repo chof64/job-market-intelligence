@@ -5,9 +5,11 @@ import { safeOpenUrl, TextContentWrapper } from "@openuidev/react-ui";
 import type { ResponseBlock } from "@/api/chat";
 import {
   canRenderOpenUI,
+  extractStreamableOpenUI,
   formatOpenUIActionPrompt,
   normalizeOpenUICode,
   openuiChatLibrary,
+  stripNextPromptsFence,
 } from "@/lib/openui";
 
 interface AssistantBlocksProps {
@@ -99,6 +101,38 @@ function OpenUIBlockView({
         onAction={handleAction}
         onError={handleError}
       />
+    </div>
+  );
+}
+
+export function StreamingAssistantView({ text }: { text: string }) {
+  const openuiCode = useMemo(() => extractStreamableOpenUI(text), [text]);
+  const markdown = useMemo(() => stripNextPromptsFence(text).trim(), [text]);
+
+  // OpenUI output streams as raw program code: feed the partial program to
+  // the Renderer (built for progressive parsing) instead of the validity
+  // gate, which only accepts complete programs.
+  if (openuiCode !== null) {
+    if (!openuiCode.trim()) {
+      return null;
+    }
+    return (
+      <div className="w-full min-w-0">
+        <Renderer
+          library={openuiChatLibrary}
+          response={normalizeOpenUICode(openuiCode)}
+          isStreaming
+        />
+      </div>
+    );
+  }
+
+  if (!markdown) {
+    return null;
+  }
+  return (
+    <div className="w-full min-w-0">
+      <TextContentWrapper textMarkdown={markdown} variant="clear" />
     </div>
   );
 }

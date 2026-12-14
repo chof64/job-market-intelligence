@@ -19,21 +19,28 @@ def _clean_prefixed_env(monkeypatch: MonkeyPatch) -> None:
 def test_valid_config_loads_defaults(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
     settings = Settings()
-    assert settings.llm_timeout_seconds == 15.0
+    assert settings.llm_ttft_timeout_seconds == 30.0
+    assert settings.llm_stream_idle_timeout_seconds == 15.0
     assert settings.llm_max_retries == 2
     assert settings.llm_temperature == 0.2
     assert create_app() is not None
 
 
-def test_negative_timeout_rejected(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "-5")
+def test_negative_provider_timeouts_rejected(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_TTFT_TIMEOUT_SECONDS", "-5")
+    with pytest.raises(ValidationError):
+        Settings()
+    monkeypatch.delenv("LLM_TTFT_TIMEOUT_SECONDS")
+    monkeypatch.setenv("LLM_STREAM_IDLE_TIMEOUT_SECONDS", "-5")
     with pytest.raises(ValidationError):
         Settings()
 
 
-def test_zero_timeout_rejected() -> None:
+def test_zero_provider_timeouts_rejected() -> None:
     with pytest.raises(ValidationError):
-        Settings(llm_timeout_seconds=0)
+        Settings(llm_ttft_timeout_seconds=0)
+    with pytest.raises(ValidationError):
+        Settings(llm_stream_idle_timeout_seconds=0)
 
 
 def test_negative_retries_rejected(monkeypatch: MonkeyPatch) -> None:
@@ -54,8 +61,8 @@ def test_temperature_out_of_range_rejected() -> None:
 
 
 def test_env_typo_rejected_with_hint(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setenv("LLM_TIMEOU_SECONDS", "5")
-    with pytest.raises(ValidationError, match="did you mean LLM_TIMEOUT_SECONDS"):
+    monkeypatch.setenv("LLM_TTFT_TIMEOU_SECONDS", "5")
+    with pytest.raises(ValidationError, match="did you mean LLM_TTFT_TIMEOUT_SECONDS"):
         Settings()
 
 
@@ -67,12 +74,12 @@ def test_short_typo_still_rejected(monkeypatch: MonkeyPatch) -> None:
 
 def test_foreign_prefixed_var_ignored(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_FOO", "1")
-    assert Settings().llm_timeout_seconds == 15.0
+    assert Settings().llm_ttft_timeout_seconds == 30.0
 
 
 def test_dotenv_typo_rejected(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
-    tmp_path.joinpath(".env").write_text("LLM_TIMEOU_SECONDS=5\n", encoding="utf-8")
+    tmp_path.joinpath(".env").write_text("LLM_TTFT_TIMEOU_SECONDS=5\n", encoding="utf-8")
     with pytest.raises(ValidationError):
         Settings()
 

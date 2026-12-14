@@ -8,6 +8,11 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemM
 from langchain_core.tools import BaseTool
 from langgraph.prebuilt import ToolNode
 
+from providers.llm import (
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_TTFT_TIMEOUT_SECONDS,
+    astream_assistant_message,
+)
 from workflows.general.openui_prompt import OPENUI_SYSTEM_GUIDANCE
 from workflows.general.parser import FALLBACK_REPLY, parse_assistant_response
 from workflows.general.state import GeneralState
@@ -51,7 +56,7 @@ DEFAULT_NEXT_PROMPTS = [
 ]
 
 
-def _extract_text_content(content: str | list[Any]) -> str:
+def extract_text_content(content: str | list[Any]) -> str:
     """Normalize string or content-block list message bodies into plain text."""
     if isinstance(content, str):
         return content
@@ -107,8 +112,11 @@ def _normalize_next_prompts(candidates: Sequence[str]) -> list[str]:
 def create_agent_node(
     llm: BaseChatModel,
     tools: Sequence[BaseTool],
+    *,
+    ttft_timeout_seconds: float | None = DEFAULT_TTFT_TIMEOUT_SECONDS,
+    stream_idle_timeout_seconds: float | None = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
 ) -> Callable[[GeneralState], Coroutine[Any, Any, dict[str, Any]]]:
-    """Build the agent node that invokes the model with bounded tool access."""
+    """Build the agent node that streams the model with bounded tool access."""
     tool_list = list(tools)
     llm_with_tools = llm.bind_tools(tool_list) if tool_list else llm
 
@@ -119,7 +127,12 @@ def create_agent_node(
         prompt_messages: list[AnyMessage] = [SystemMessage(content=SYSTEM_PROMPT), *history]
 
         if tool_list and step_count < max_steps:
-            response = await llm_with_tools.ainvoke(prompt_messages)
+            response = await astream_assistant_message(
+                llm_with_tools,
+                prompt_messages,
+                ttft_timeout_seconds=ttft_timeout_seconds,
+                idle_timeout_seconds=stream_idle_timeout_seconds,
+            )
             if isinstance(response, AIMessage) and response.tool_calls:
                 return {
                     "messages": [response],
@@ -132,10 +145,15 @@ def create_agent_node(
         if tool_list and step_count >= max_steps:
             prompt_messages.append(SystemMessage(content=TOOL_LIMIT_GUIDANCE))
 
-        response = await llm.ainvoke(prompt_messages)
+        response = await astream_assistant_message(
+            llm,
+            prompt_messages,
+            ttft_timeout_seconds=ttft_timeout_seconds,
+            idle_timeout_seconds=stream_idle_timeout_seconds,
+        )
         if isinstance(response, AIMessage) and response.tool_calls:
             fallback_text = (
-                _extract_text_content(response.content).strip()
+                extract_text_content(response.content).strip()
                 or "I reached the tool step limit while gathering details. Please try refining your question."
             )
             response = AIMessage(content=fallback_text)
@@ -163,7 +181,7 @@ def create_finalize_node() -> Callable[[GeneralState], Coroutine[Any, Any, dict[
                 # Use only the latest AI message. Never scan back past tool
                 # results: an older preamble ("Let me check...") must not pose
                 # as the answer when the final completion is empty.
-                assistant_reply = _extract_text_content(message.content).strip()
+                assistant_reply = extract_text_content(message.content).strip()
                 break
 
         tools_used = _extract_current_turn_tools(messages)
