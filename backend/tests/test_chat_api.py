@@ -14,7 +14,7 @@ from api.routes.chat import chat_turn
 from providers.llm import get_chat_model
 from schemas.chat import ChatRequest
 from tests.conftest import FakeChatModel
-from workflows.router import run_chat_turn
+from workflows.router import run_chat_stream, run_chat_turn
 
 
 def test_chat_returns_503_when_llm_unconfigured(monkeypatch: MonkeyPatch) -> None:
@@ -164,19 +164,33 @@ class SlowGraph:
         raise AssertionError("SlowGraph should have been cancelled")
 
 
-def test_default_budgets_stay_under_frontend_timeout(monkeypatch: MonkeyPatch) -> None:
-    for var in ("LLM_TIMEOUT_SECONDS", "CHAT_TURN_TIMEOUT_SECONDS"):
+def test_default_budgets_match_streaming_design(monkeypatch: MonkeyPatch) -> None:
+    for var in (
+        "LLM_TIMEOUT_SECONDS",
+        "CHAT_TURN_TIMEOUT_SECONDS",
+        "CHAT_STREAM_TIMEOUT_SECONDS",
+        "CHAT_STREAM_HEARTBEAT_SECONDS",
+    ):
         monkeypatch.delenv(var, raising=False)
     settings = Settings()
     assert settings.llm_timeout_seconds == 15.0
     assert settings.chat_turn_timeout_seconds == 55.0
-    # Must stay under the frontend CHAT_TIMEOUT_MS (60s) so slow turns surface
-    # the server's 504 instead of a client-side timeout.
-    assert settings.chat_turn_timeout_seconds < 60.0
+    assert settings.chat_stream_timeout_seconds == 300.0
+    assert settings.chat_stream_heartbeat_seconds == 10.0
+    # Heartbeats must arrive several times per frontend idle window (30s) so
+    # slow-but-alive turns never look stalled, while the stream safety cap
+    # only bounds truly stuck work.
+    assert settings.chat_stream_heartbeat_seconds * 3 <= 30.0
+    assert 30.0 < settings.chat_stream_timeout_seconds
 
-    signature = inspect.signature(run_chat_turn)
-    assert signature.parameters["max_tool_steps"].default == 3
-    assert signature.parameters["turn_timeout_seconds"].default == 55.0
+    turn_signature = inspect.signature(run_chat_turn)
+    assert turn_signature.parameters["max_tool_steps"].default == 3
+    assert turn_signature.parameters["turn_timeout_seconds"].default == 55.0
+
+    stream_signature = inspect.signature(run_chat_stream)
+    assert stream_signature.parameters["max_tool_steps"].default == 3
+    assert stream_signature.parameters["stream_timeout_seconds"].default == 300.0
+    assert stream_signature.parameters["heartbeat_seconds"].default == 10.0
 
 
 def test_chat_times_out_slow_turn_with_504(monkeypatch: MonkeyPatch) -> None:
