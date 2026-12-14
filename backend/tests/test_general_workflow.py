@@ -328,6 +328,8 @@ def test_system_prompt_is_jobs_scoped_with_guardrails() -> None:
     assert "never invent or fabricate" in SYSTEM_PROMPT
     assert "root = Card(" in SYSTEM_PROMPT
     assert "```next_prompts" in SYSTEM_PROMPT
+    assert "When in doubt, omit it" in SYSTEM_PROMPT
+    assert "ONLY when a section needs a label" in SYSTEM_PROMPT
 
 
 def test_default_next_prompts_are_jobs_scoped() -> None:
