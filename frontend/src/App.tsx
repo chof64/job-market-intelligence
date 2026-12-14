@@ -71,11 +71,7 @@ export function App() {
           return;
         }
         const message =
-          err instanceof DOMException && err.name === "TimeoutError"
-            ? "Chat request timed out after 60s."
-            : err instanceof Error
-              ? err.message
-              : "Failed to get a response from the chat agent.";
+          err instanceof Error ? err.message : "Failed to get a response from the chat agent.";
         setChatError(message);
       } finally {
         if (requestAbortRef.current === controller) {

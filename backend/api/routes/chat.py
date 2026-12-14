@@ -1,16 +1,19 @@
 """Chat endpoints wiring FastAPI to the general LangGraph workflow."""
 
 import asyncio
+import json
 import logging
+from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from api.config import Settings
 from providers.llm import LLMConfigurationError
 from schemas.chat import ChatRequest, ChatResponse
 from workflows.general import build_general_graph
-from workflows.router import run_chat_turn
+from workflows.router import run_chat_stream, run_chat_turn
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,11 @@ async def _wait_for_disconnect(request: Request) -> None:
     """Return once the client goes away (aborted request or new chat)."""
     while not await request.is_disconnected():
         await asyncio.sleep(0.2)
+
+
+def _error_frame(status: int, detail: str) -> str:
+    """Format a terminal SSE error event."""
+    return f"event: error\ndata: {json.dumps({'status': status, 'detail': detail})}\n\n"
 
 
 @router.post("", response_model=ChatResponse)
@@ -105,3 +113,56 @@ async def chat_turn(payload: ChatRequest, request: Request) -> ChatResponse:
             status_code=502,
             detail=_sanitize_error_detail(exc, settings.llm_api_key),
         ) from exc
+
+
+@router.post("/stream")
+async def chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
+    """Stream one conversational turn as server-sent events with heartbeats.
+
+    Emits a started frame, ping frames while the workflow runs, then a
+    terminal complete frame (or error frame). Clients use an idle timeout
+    instead of a total deadline: any frame proves the turn is still alive.
+    """
+    settings: Settings = request.app.state.settings
+    try:
+        graph = _get_or_create_graph(request)
+    except LLMConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Chat stream failed before streaming for workflow=general")
+        raise HTTPException(
+            status_code=502,
+            detail=_sanitize_error_detail(exc, settings.llm_api_key),
+        ) from exc
+
+    async def _event_stream() -> AsyncIterator[str]:
+        try:
+            async for name, data in run_chat_stream(
+                graph,
+                message=payload.message,
+                thread_id=payload.thread_id,
+                stream_timeout_seconds=settings.chat_stream_timeout_seconds,
+                heartbeat_seconds=settings.chat_stream_heartbeat_seconds,
+            ):
+                if await request.is_disconnected():
+                    logger.debug("Chat stream cancelled after client disconnect")
+                    return
+                yield f"event: {name}\ndata: {json.dumps(data)}\n\n"
+        except TimeoutError:
+            logger.warning(
+                "Chat stream exceeded %.1fs budget", settings.chat_stream_timeout_seconds
+            )
+            yield _error_frame(
+                504,
+                f"Chat stream timed out after {settings.chat_stream_timeout_seconds:g}s. "
+                "Please try a simpler question or retry.",
+            )
+        except Exception as exc:
+            logger.exception("Chat stream failed for workflow=general")
+            yield _error_frame(502, _sanitize_error_detail(exc, settings.llm_api_key))
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

@@ -35,10 +35,16 @@ class Settings(BaseSettings):
     llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     llm_timeout_seconds: float = Field(default=15.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0)
-    # Total budget for one chat turn, including every LLM call and tool step.
-    # Must stay under the frontend's 60s request timeout so slow turns surface
-    # the server's error instead of a client-side timeout nobody reads.
+    # Total budget for one unary (non-streaming) chat turn, including every LLM
+    # call and tool step. The frontend uses /chat/stream instead, so this only
+    # bounds legacy unary callers.
     chat_turn_timeout_seconds: float = Field(default=55.0, gt=0)
+    # Generous safety cap for one streamed chat turn. Heartbeats keep
+    # slow-but-alive turns going; this only aborts truly stuck work.
+    chat_stream_timeout_seconds: float = Field(default=300.0, gt=0)
+    # Interval between SSE heartbeat pings on /chat/stream. Must stay well
+    # under the frontend's 30s idle timeout so healthy turns never look stalled.
+    chat_stream_heartbeat_seconds: float = Field(default=10.0, gt=0)
 
     # Postgres connection string. Empty means no database: the app runs with
     # an in-memory checkpointer and no pool.

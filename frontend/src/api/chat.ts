@@ -19,10 +19,44 @@ export interface ChatRequestPayload {
   thread_id?: string | null;
 }
 
-// Client-side request deadline. Must exceed the backend's total turn budget
-// (chat_turn_timeout_seconds, 55s) so slow turns surface the server's error
-// instead of a client-side timeout while the server keeps spending.
-const CHAT_TIMEOUT_MS = 60_000;
+// Idle deadline for the SSE stream. Any bytes from the server (heartbeat
+// ping, sent every 10s) reset it, so slow-but-alive turns never abort.
+// There is no total deadline: the server's own safety cap ends truly
+// stuck turns with an error frame.
+export const CHAT_IDLE_TIMEOUT_MS = 30_000;
+
+export interface SendChatMessageOptions {
+  idleTimeoutMs?: number;
+}
+
+interface SseFrame {
+  event: string;
+  data: unknown;
+}
+
+function parseSseFrame(frame: string): SseFrame | null {
+  let event = "message";
+  const dataLines: string[] = [];
+  for (const rawLine of frame.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (line.startsWith(":")) {
+      continue;
+    }
+    if (line.startsWith("event:")) {
+      event = line.slice(6).trim() || "message";
+    } else if (line.startsWith("data:")) {
+      dataLines.push(line.slice(5).trimStart());
+    }
+  }
+  if (dataLines.length === 0) {
+    return null;
+  }
+  try {
+    return { event, data: JSON.parse(dataLines.join("\n")) as unknown };
+  } catch {
+    return null;
+  }
+}
 
 async function readErrorMessage(response: Response): Promise<string> {
   try {
@@ -46,33 +80,114 @@ async function readErrorMessage(response: Response): Promise<string> {
   return `Request failed with status ${response.status}`;
 }
 
+function readStreamErrorMessage(data: unknown): string {
+  if (typeof data === "object" && data !== null) {
+    const record = data as { detail?: unknown; status?: unknown };
+    if (typeof record.detail === "string" && record.detail.trim()) {
+      return record.detail.trim();
+    }
+    if (typeof record.status === "number") {
+      return `Request failed with status ${record.status}`;
+    }
+  }
+  return "Chat stream ended with an error.";
+}
+
 export async function sendChatMessage(
   payload: ChatRequestPayload,
   signal?: AbortSignal,
+  options?: SendChatMessageOptions,
 ): Promise<ChatResponse> {
   if (!API_BASE_URL) {
     throw new Error("VITE_API_BASE_URL is not configured.");
   }
 
-  const timeoutSignal = AbortSignal.timeout(CHAT_TIMEOUT_MS);
-  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  const idleTimeoutMs = options?.idleTimeoutMs ?? CHAT_IDLE_TIMEOUT_MS;
 
-  const response = await fetch(`${API_BASE_URL}/chat`, {
+  const response = await fetch(`${API_BASE_URL}/chat/stream`, {
     method: "POST",
     headers: {
-      Accept: "application/json",
+      Accept: "text/event-stream",
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
       message: payload.message,
       thread_id: payload.thread_id ?? null,
     }),
-    signal: combinedSignal,
+    signal,
   });
 
   if (!response.ok) {
     throw new Error(await readErrorMessage(response));
   }
+  if (!response.body) {
+    throw new Error("Chat stream ended unexpectedly.");
+  }
 
-  return (await response.json()) as ChatResponse;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let idleExpired = false;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const onAbort = () => {
+    void reader.cancel();
+  };
+  signal?.addEventListener("abort", onAbort);
+
+  const resetIdleTimer = () => {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+    }
+    idleTimer = setTimeout(() => {
+      idleExpired = true;
+      void reader.cancel();
+    }, idleTimeoutMs);
+  };
+
+  try {
+    resetIdleTimer();
+    for (;;) {
+      // Idle expiry and caller aborts resolve the read as done; only a
+      // transport failure rejects here.
+      const { done, value } = await reader.read().catch((err: unknown) => {
+        throw new Error("Lost connection to the chat server.", { cause: err });
+      });
+      if (done) {
+        break;
+      }
+      // Any bytes prove liveness, even before a full frame parses.
+      resetIdleTimer();
+      buffer += decoder.decode(value, { stream: true });
+
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary !== -1) {
+        const frame = parseSseFrame(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + 2);
+        if (frame?.event === "complete") {
+          return frame.data as ChatResponse;
+        }
+        if (frame?.event === "error") {
+          throw new Error(readStreamErrorMessage(frame.data));
+        }
+        // started/ping frames carry liveness only.
+        boundary = buffer.indexOf("\n\n");
+      }
+    }
+  } finally {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+    }
+    signal?.removeEventListener("abort", onAbort);
+    reader.releaseLock();
+  }
+
+  if (idleExpired) {
+    throw new Error(
+      `Chat request stalled: no response from the server for ${Math.round(idleTimeoutMs / 1000)}s.`,
+    );
+  }
+  if (signal?.aborted) {
+    throw new DOMException("The chat request was aborted.", "AbortError");
+  }
+  throw new Error("Chat stream ended unexpectedly.");
 }

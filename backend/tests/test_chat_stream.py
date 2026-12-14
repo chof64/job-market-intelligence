@@ -1,0 +1,209 @@
+import asyncio
+import json
+from typing import Any
+
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from pytest import MonkeyPatch
+
+from api.main import create_app
+from tests.conftest import FakeChatModel
+
+
+def parse_sse_frames(body: str) -> list[tuple[str, Any]]:
+    """Split an SSE body into (event, data) tuples."""
+    frames: list[tuple[str, Any]] = []
+    for raw in body.split("\n\n"):
+        if not raw.strip():
+            continue
+        name = "message"
+        data: Any = None
+        for line in raw.splitlines():
+            if line.startswith("event:"):
+                name = line[len("event:") :].strip()
+            elif line.startswith("data:"):
+                data = json.loads(line[len("data:") :].strip())
+        frames.append((name, data))
+    return frames
+
+
+def test_chat_stream_emits_started_and_complete(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    app = create_app()
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = tools_bound
+        turn_tools = [msg for msg in messages if isinstance(msg, ToolMessage)]
+        if not turn_tools:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_current_utc_time",
+                        "args": {},
+                        "id": "call_1",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        return AIMessage(
+            content=(
+                "Fetched live server UTC time.\n\n```next_prompts\n- Ask about available tools\n```"
+            )
+        )
+
+    app.state.llm_factory = lambda _settings: FakeChatModel(responder=responder)
+    client = TestClient(app)
+
+    response = client.post("/chat/stream", json={"message": "What time is it?"})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    frames = parse_sse_frames(response.text)
+    assert frames[0][0] == "started"
+    assert frames[0][1]["thread_id"]
+    assert frames[0][1]["workflow"] == "general"
+
+    assert frames[-1][0] == "complete"
+    body = frames[-1][1]
+    assert body["thread_id"] == frames[0][1]["thread_id"]
+    assert body["workflow"] == "general"
+    assert body["status"] == "completed"
+    assert body["message"] == "Fetched live server UTC time."
+    assert body["tools_used"] == ["get_current_utc_time"]
+    assert body["next_prompts"][0] == "Ask about available tools"
+
+
+def test_chat_stream_heartbeats_during_slow_turn(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    app = create_app()
+
+    class SlowTurnGraph:
+        """Graph stub whose turn result arrives after a delay."""
+
+        async def ainvoke(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            _ = (args, kwargs)
+            await asyncio.sleep(0.2)
+            return {
+                "assistant_reply": "Slow reply",
+                "blocks": [],
+                "next_prompts": ["Follow up"],
+                "tools_used": [],
+            }
+
+    app.state.general_graph = SlowTurnGraph()
+    app.state.settings.chat_stream_heartbeat_seconds = 0.05
+    client = TestClient(app)
+
+    response = client.post("/chat/stream", json={"message": "Hello"})
+
+    assert response.status_code == 200
+    frames = parse_sse_frames(response.text)
+    names = [name for name, _data in frames]
+    assert names[0] == "started"
+    assert "ping" in names
+    assert names.index("ping") < names.index("complete")
+    assert frames[-1][1]["message"] == "Slow reply"
+
+
+def test_chat_stream_safety_cap_emits_error_event(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    app = create_app()
+
+    class HangingGraph:
+        """Graph stub that never finishes, recording its cancellation."""
+
+        def __init__(self) -> None:
+            self.cancelled = False
+
+        async def ainvoke(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            _ = (args, kwargs)
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+            raise AssertionError("HangingGraph should have been cancelled")
+
+    hanging = HangingGraph()
+    app.state.general_graph = hanging
+    app.state.settings.chat_stream_timeout_seconds = 0.05
+    app.state.settings.chat_stream_heartbeat_seconds = 60.0
+    client = TestClient(app)
+
+    response = client.post("/chat/stream", json={"message": "Hello"})
+
+    assert response.status_code == 200
+    frames = parse_sse_frames(response.text)
+    assert frames[0][0] == "started"
+    assert frames[-1][0] == "error"
+    assert frames[-1][1]["status"] == 504
+    assert "timed out" in frames[-1][1]["detail"]
+    assert hanging.cancelled
+
+
+def test_chat_stream_maps_upstream_error_to_502_event_without_leaking_key(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    secret_key = "test-key-stream-9f2c"
+    monkeypatch.setenv("LLM_API_KEY", secret_key)
+    app = create_app()
+
+    def failing_responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
+        raise RuntimeError(f"Connection rejected for key {secret_key}")
+
+    app.state.llm_factory = lambda _settings: FakeChatModel(responder=failing_responder)
+    client = TestClient(app)
+
+    response = client.post("/chat/stream", json={"message": "Hello"})
+
+    assert response.status_code == 200
+    assert secret_key not in response.text
+    frames = parse_sse_frames(response.text)
+    assert frames[-1][0] == "error"
+    assert frames[-1][1]["status"] == 502
+    assert "[REDACTED]" in frames[-1][1]["detail"]
+
+
+def test_chat_stream_returns_503_before_streaming_when_llm_unconfigured(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "")
+    client = TestClient(create_app())
+
+    response = client.post("/chat/stream", json={"message": "Hello"})
+
+    assert response.status_code == 503
+    assert "LLM_API_KEY" in response.json()["detail"]
+
+
+def test_chat_stream_rejects_blank_message(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    client = TestClient(create_app())
+
+    response = client.post("/chat/stream", json={"message": "   \n  "})
+
+    assert response.status_code == 422
+
+
+def test_chat_stream_maintains_thread_continuity(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    app = create_app()
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = tools_bound
+        human_messages = [msg for msg in messages if isinstance(msg, HumanMessage)]
+        return AIMessage(content=f"Turn {len(human_messages)}")
+
+    app.state.llm_factory = lambda _settings: FakeChatModel(responder=responder)
+    client = TestClient(app)
+
+    turn1 = client.post("/chat/stream", json={"message": "First"})
+    body1 = parse_sse_frames(turn1.text)[-1][1]
+    assert body1["message"] == "Turn 1"
+
+    turn2 = client.post("/chat/stream", json={"message": "Second", "thread_id": body1["thread_id"]})
+    body2 = parse_sse_frames(turn2.text)[-1][1]
+    assert body2["thread_id"] == body1["thread_id"]
+    assert body2["message"] == "Turn 2"
