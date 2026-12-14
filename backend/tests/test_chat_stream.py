@@ -262,7 +262,10 @@ def test_chat_stream_emits_status_and_new_message_index_across_tool_calls(
 
     tokens = [data for name, data in frames if name == "token"]
     assert "".join(token["text"] for token in tokens if token["msg"] == 0) == "Let me convert that."
-    assert "".join(token["text"] for token in tokens if token["msg"] == 1) == "Converted to $135,200/year."
+    assert (
+        "".join(token["text"] for token in tokens if token["msg"] == 1)
+        == "Converted to $135,200/year."
+    )
     assert frames[-1][1]["message"] == "Converted to $135,200/year."
     assert frames[-1][1]["tools_used"] == ["convert_salary_period"]
 
