@@ -71,7 +71,7 @@ def test_tool_turn_parses_mixed_markdown_openui_and_next_prompts_in_single_pass(
                 "*Assumes 40 hrs/week x 52 weeks/year.*\n\n"
                 "```next_prompts\n"
                 "- Convert $135,200/year to monthly salary\n"
-                "- What is the current UTC time?\n"
+                "- How do I compare two salary offers?\n"
                 "```"
             )
         )
@@ -90,7 +90,7 @@ def test_tool_turn_parses_mixed_markdown_openui_and_next_prompts_in_single_pass(
     assert isinstance(response.blocks[1], OpenUIBlock)
     assert response.next_prompts[:2] == [
         "Convert $135,200/year to monthly salary",
-        "What is the current UTC time?",
+        "How do I compare two salary offers?",
     ]
 
 
@@ -101,7 +101,7 @@ def test_openui_only_reply_produces_single_openui_block() -> None:
             content=(
                 "```openui\n"
                 "root = Stack([tbl])\n"
-                'tbl = Table([Col("Tool", ["get_agent_info"], "string")])\n'
+                'tbl = Table([Col("Tool", ["convert_salary_period"], "string")])\n'
                 "```"
             )
         )
@@ -123,11 +123,11 @@ def test_bare_card_openui_response_populates_block_message_and_prompts() -> None
         return AIMessage(
             content=(
                 "root = Card([hdr, body])\n"
-                'hdr = CardHeader("Agent Status", "v0.1 test mode")\n'
-                'body = TextContent("Local helper tools are active.")\n\n'
+                'hdr = CardHeader("Agent Status", "ready")\n'
+                'body = TextContent("Salary tools are active.")\n\n'
                 "```next_prompts\n"
-                "- What tools do you have available?\n"
-                "- What is the current UTC time?\n"
+                "- What salary tools do you have?\n"
+                "- Convert $65/hour to annual salary\n"
                 "```"
             )
         )
@@ -140,10 +140,10 @@ def test_bare_card_openui_response_populates_block_message_and_prompts() -> None
     assert len(response.blocks) == 1
     assert isinstance(response.blocks[0], OpenUIBlock)
     assert response.blocks[0].content.startswith("root = Card([hdr, body])")
-    assert response.message == "**Agent Status** — v0.1 test mode\n\nLocal helper tools are active."
+    assert response.message == "**Agent Status** — ready\n\nSalary tools are active."
     assert response.next_prompts[:2] == [
-        "What tools do you have available?",
-        "What is the current UTC time?",
+        "What salary tools do you have?",
+        "Convert $65/hour to annual salary",
     ]
 
 
@@ -173,12 +173,12 @@ def test_empty_final_after_tools_uses_fallback_not_preamble() -> None:
         tool_messages = [msg for msg in messages if isinstance(msg, ToolMessage)]
         if not tool_messages:
             return AIMessage(
-                content="Let me check the time.",
+                content="Let me convert that.",
                 tool_calls=[
                     {
-                        "name": "get_current_utc_time",
-                        "args": {},
-                        "id": "call_utc",
+                        "name": "convert_salary_period",
+                        "args": {"amount": 65, "from_period": "hourly", "to_period": "annual"},
+                        "id": "call_salary",
                         "type": "tool_call",
                     }
                 ],
@@ -188,9 +188,9 @@ def test_empty_final_after_tools_uses_fallback_not_preamble() -> None:
     llm = FakeChatModel(responder=responder)
     graph = build_general_graph(llm)
 
-    response = asyncio.run(run_chat_turn(graph, message="What time is it?"))
+    response = asyncio.run(run_chat_turn(graph, message="Convert $65/hour"))
 
-    assert response.tools_used == ["get_current_utc_time"]
+    assert response.tools_used == ["convert_salary_period"]
     assert response.message == FALLBACK_REPLY
     assert response.blocks == [MarkdownBlock(content=FALLBACK_REPLY)]
 
@@ -213,39 +213,45 @@ def test_react_tool_loop_and_multiturn_isolation() -> None:
                 content="",
                 tool_calls=[
                     {
-                        "name": "get_current_utc_time",
-                        "args": {},
-                        "id": "call_utc",
-                        "type": "tool_call",
-                    },
-                    {
                         "name": "convert_salary_period",
                         "args": {
                             "amount": 50,
                             "from_period": "hourly",
                             "to_period": "annual",
                         },
-                        "id": "call_salary",
+                        "id": "call_salary_hourly",
+                        "type": "tool_call",
+                    },
+                    {
+                        "name": "convert_salary_period",
+                        "args": {
+                            "amount": 8000,
+                            "from_period": "monthly",
+                            "to_period": "annual",
+                        },
+                        "id": "call_salary_monthly",
                         "type": "tool_call",
                     },
                 ],
             )
 
         if len(human_messages) == 1 and turn_tool_messages:
-            salary_payload = json.loads(str(turn_tool_messages[1].content))
-            assert salary_payload["converted_amount"] == 104000.0
-            return AIMessage(content="Checked UTC time and converted $50/hr to $104,000/yr.")
+            hourly_payload = json.loads(str(turn_tool_messages[0].content))
+            monthly_payload = json.loads(str(turn_tool_messages[1].content))
+            assert hourly_payload["converted_amount"] == 104000.0
+            assert monthly_payload["converted_amount"] == 96000.0
+            return AIMessage(content="Converted $50/hr to $104,000/yr and $8,000/mo to $96,000/yr.")
 
         # Second turn should still have turn 1 history in state.
         assert len(human_messages) == 2
-        assert human_messages[0].content == "Time and salary?"
-        return AIMessage(content="Earlier we checked the UTC time and $50/hr ($104,000/yr).")
+        assert human_messages[0].content == "Convert two salaries?"
+        return AIMessage(content="Earlier we converted $50/hr ($104,000/yr) and $8,000/mo.")
 
     llm = FakeChatModel(responder=responder)
     graph = build_general_graph(llm)
 
-    turn1 = asyncio.run(run_chat_turn(graph, message="Time and salary?"))
-    assert turn1.tools_used == ["get_current_utc_time", "convert_salary_period"]
+    turn1 = asyncio.run(run_chat_turn(graph, message="Convert two salaries?"))
+    assert turn1.tools_used == ["convert_salary_period"]
     assert "$104,000/yr" in turn1.message
 
     turn2 = asyncio.run(
@@ -253,7 +259,7 @@ def test_react_tool_loop_and_multiturn_isolation() -> None:
     )
     assert turn2.thread_id == turn1.thread_id
     assert turn2.tools_used == []
-    assert "Earlier we checked" in turn2.message
+    assert "Earlier we converted" in turn2.message
 
 
 def test_max_tool_steps_cap_leaves_clean_history() -> None:
@@ -264,8 +270,8 @@ def test_max_tool_steps_cap_leaves_clean_history() -> None:
                 content="",
                 tool_calls=[
                     {
-                        "name": "get_agent_info",
-                        "args": {},
+                        "name": "convert_salary_period",
+                        "args": {"amount": 65, "from_period": "hourly", "to_period": "annual"},
                         "id": f"call_{len(messages)}",
                         "type": "tool_call",
                     }
@@ -279,7 +285,7 @@ def test_max_tool_steps_cap_leaves_clean_history() -> None:
     graph = build_general_graph(llm)
 
     turn1 = asyncio.run(run_chat_turn(graph, message="Loop forever", max_tool_steps=1))
-    assert turn1.tools_used == ["get_agent_info"]
+    assert turn1.tools_used == ["convert_salary_period"]
     assert turn1.message == "Synthesized answer after reaching step limit."
     assert [call["tools_bound"] for call in llm.calls] == [True, False]
 
@@ -364,26 +370,26 @@ def test_chunked_streaming_model_preserves_tool_routing() -> None:
         _ = tools_bound
         if not any(isinstance(msg, ToolMessage) for msg in messages):
             return AIMessage(
-                content="Let me check.",
+                content="Let me convert that.",
                 tool_calls=[
                     {
-                        "name": "get_current_utc_time",
-                        "args": {},
-                        "id": "call_utc",
+                        "name": "convert_salary_period",
+                        "args": {"amount": 65, "from_period": "hourly", "to_period": "annual"},
+                        "id": "call_salary",
                         "type": "tool_call",
                     }
                 ],
             )
-        return AIMessage(content="Checked the time.")
+        return AIMessage(content="Converted $65/hr to $135,200/yr.")
 
     llm = ChunkedFakeChatModel(responder=responder)
     graph = build_general_graph(llm)
 
-    response = asyncio.run(run_chat_turn(graph, message="What time is it?"))
+    response = asyncio.run(run_chat_turn(graph, message="Convert $65/hour"))
 
     assert len(llm.calls) == 2
-    assert response.tools_used == ["get_current_utc_time"]
-    assert response.message == "Checked the time."
+    assert response.tools_used == ["convert_salary_period"]
+    assert response.message == "Converted $65/hr to $135,200/yr."
 
 
 def test_malformed_openui_fence_falls_back_to_markdown_block() -> None:

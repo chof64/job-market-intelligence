@@ -43,8 +43,8 @@ def test_chat_stream_emits_started_and_complete(monkeypatch: MonkeyPatch) -> Non
                 content="",
                 tool_calls=[
                     {
-                        "name": "get_current_utc_time",
-                        "args": {},
+                        "name": "convert_salary_period",
+                        "args": {"amount": 65, "from_period": "hourly", "to_period": "annual"},
                         "id": "call_1",
                         "type": "tool_call",
                     }
@@ -52,14 +52,14 @@ def test_chat_stream_emits_started_and_complete(monkeypatch: MonkeyPatch) -> Non
             )
         return AIMessage(
             content=(
-                "Fetched live server UTC time.\n\n```next_prompts\n- Ask about available tools\n```"
+                "Converted $65/hour to $135,200/year.\n\n```next_prompts\n- Ask about available tools\n```"
             )
         )
 
     app.state.llm_factory = lambda _settings: FakeChatModel(responder=responder)
     client = TestClient(app)
 
-    response = client.post("/chat/stream", json={"message": "What time is it?"})
+    response = client.post("/chat/stream", json={"message": "Convert $65/hour"})
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -73,8 +73,8 @@ def test_chat_stream_emits_started_and_complete(monkeypatch: MonkeyPatch) -> Non
     assert body["thread_id"] == frames[0][1]["thread_id"]
     assert body["workflow"] == "general"
     assert body["status"] == "completed"
-    assert body["message"] == "Fetched live server UTC time."
-    assert body["tools_used"] == ["get_current_utc_time"]
+    assert body["message"] == "Converted $65/hour to $135,200/year."
+    assert body["tools_used"] == ["convert_salary_period"]
     assert body["next_prompts"][0] == "Ask about available tools"
 
 
@@ -232,22 +232,22 @@ def test_chat_stream_emits_status_and_new_message_index_across_tool_calls(
         _ = tools_bound
         if not any(isinstance(msg, ToolMessage) for msg in messages):
             return AIMessage(
-                content="Let me check.",
+                content="Let me convert that.",
                 tool_calls=[
                     {
-                        "name": "get_current_utc_time",
-                        "args": {},
-                        "id": "call_utc",
+                        "name": "convert_salary_period",
+                        "args": {"amount": 65, "from_period": "hourly", "to_period": "annual"},
+                        "id": "call_salary",
                         "type": "tool_call",
                     }
                 ],
             )
-        return AIMessage(content="Checked the time.")
+        return AIMessage(content="Converted to $135,200/year.")
 
     app.state.llm_factory = lambda _settings: ChunkedFakeChatModel(responder=responder)
     client = TestClient(app)
 
-    response = client.post("/chat/stream", json={"message": "What time is it?"})
+    response = client.post("/chat/stream", json={"message": "Convert $65/hour"})
 
     assert response.status_code == 200
     frames = parse_sse_frames(response.text)
@@ -258,13 +258,13 @@ def test_chat_stream_emits_status_and_new_message_index_across_tool_calls(
     assert "token" in names
 
     status = next(data for name, data in frames if name == "status")
-    assert status["tools"] == ["get_current_utc_time"]
+    assert status["tools"] == ["convert_salary_period"]
 
     tokens = [data for name, data in frames if name == "token"]
-    assert "".join(token["text"] for token in tokens if token["msg"] == 0) == "Let me check."
-    assert "".join(token["text"] for token in tokens if token["msg"] == 1) == "Checked the time."
-    assert frames[-1][1]["message"] == "Checked the time."
-    assert frames[-1][1]["tools_used"] == ["get_current_utc_time"]
+    assert "".join(token["text"] for token in tokens if token["msg"] == 0) == "Let me convert that."
+    assert "".join(token["text"] for token in tokens if token["msg"] == 1) == "Converted to $135,200/year."
+    assert frames[-1][1]["message"] == "Converted to $135,200/year."
+    assert frames[-1][1]["tools_used"] == ["convert_salary_period"]
 
 
 def test_chat_stream_flushes_whole_message_for_non_streaming_model(
@@ -299,28 +299,28 @@ def test_chat_stream_skips_tool_call_preamble_for_non_streaming_model(
         _ = tools_bound
         if not any(isinstance(msg, ToolMessage) for msg in messages):
             return AIMessage(
-                content="Let me check the time.",
+                content="Let me convert that.",
                 tool_calls=[
                     {
-                        "name": "get_current_utc_time",
-                        "args": {},
-                        "id": "call_utc",
+                        "name": "convert_salary_period",
+                        "args": {"amount": 65, "from_period": "hourly", "to_period": "annual"},
+                        "id": "call_salary",
                         "type": "tool_call",
                     }
                 ],
             )
-        return AIMessage(content="Fetched live server UTC time.")
+        return AIMessage(content="Converted $65/hour to $135,200/year.")
 
     app.state.llm_factory = lambda _settings: FakeChatModel(responder=responder)
     client = TestClient(app)
 
-    response = client.post("/chat/stream", json={"message": "What time is it?"})
+    response = client.post("/chat/stream", json={"message": "Convert $65/hour"})
 
     assert response.status_code == 200
     frames = parse_sse_frames(response.text)
     tokens = [data for name, data in frames if name == "token"]
-    assert tokens == [{"text": "Fetched live server UTC time.", "msg": 1}]
-    assert frames[-1][1]["message"] == "Fetched live server UTC time."
+    assert tokens == [{"text": "Converted $65/hour to $135,200/year.", "msg": 1}]
+    assert frames[-1][1]["message"] == "Converted $65/hour to $135,200/year."
 
 
 def test_chat_stream_maps_slow_first_token_to_error_event(monkeypatch: MonkeyPatch) -> None:
@@ -385,7 +385,7 @@ def test_chat_stream_builds_complete_from_checkpoint_when_finalize_missing() -> 
                     "assistant_reply": "Recovered from checkpoint.",
                     "blocks": [{"type": "markdown", "content": "Recovered from checkpoint."}],
                     "next_prompts": ["Follow up"],
-                    "tools_used": ["get_current_utc_time"],
+                    "tools_used": ["convert_salary_period"],
                 }
             )
 
@@ -397,7 +397,7 @@ def test_chat_stream_builds_complete_from_checkpoint_when_finalize_missing() -> 
     assert events[-1][0] == "complete"
     body = events[-1][1]
     assert body["message"] == "Recovered from checkpoint."
-    assert body["tools_used"] == ["get_current_utc_time"]
+    assert body["tools_used"] == ["convert_salary_period"]
     assert body["next_prompts"] == ["Follow up"]
 
 

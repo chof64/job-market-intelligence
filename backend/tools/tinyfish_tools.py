@@ -7,19 +7,22 @@ carry a short error string instead of raising.
 """
 
 import logging
-from typing import Any, Literal
+from typing import Any
 
 from langchain_core.tools import tool
 
 from api.config import Settings
-from providers.tinyfish import TinyFishClient, TinyFishError, build_tinyfish_client
+from providers.tinyfish import (
+    DomainType,
+    TinyFishClient,
+    TinyFishError,
+    build_tinyfish_client,
+)
 
 logger = logging.getLogger(__name__)
 
 SEARCH_PURPOSE = "Labour-market research: answer a job-market question with current web evidence."
 FETCH_PURPOSE = "Labour-market research: read the page content to answer a job-market question."
-
-DomainType = Literal["web", "news", "research_paper"]
 
 
 def _build_client(settings: Settings) -> TinyFishClient:
@@ -113,7 +116,7 @@ async def fetch_pages(
     settings = Settings()
     if not settings.tinyfish_configured:
         return {"ok": False, "error": "Page fetching is not configured yet."}
-    cleaned_urls = [url.strip() for url in urls if url.strip()]
+    cleaned_urls = list(dict.fromkeys(url.strip() for url in urls if url.strip()))
     if not cleaned_urls:
         return {"ok": False, "error": "At least one URL is required."}
     if len(cleaned_urls) > settings.tinyfish_max_urls:
@@ -121,7 +124,10 @@ async def fetch_pages(
             "ok": False,
             "error": f"At most {settings.tinyfish_max_urls} URLs can be fetched per call.",
         }
-    char_limit = max_chars if max_chars and max_chars > 0 else settings.tinyfish_max_chars
+    if max_chars and max_chars > 0:
+        char_limit = min(max_chars, settings.tinyfish_max_chars)
+    else:
+        char_limit = settings.tinyfish_max_chars
 
     try:
         data = await _build_client(settings).fetch(

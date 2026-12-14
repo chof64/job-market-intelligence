@@ -192,19 +192,32 @@ def test_auth_and_billing_errors_do_not_retry() -> None:
         assert len(calls) == 1, f"status {status} must not retry"
 
 
-def test_rate_limit_and_unavailable_retry_then_succeed() -> None:
-    for status in (429, 503):
-        calls: list = []
+def test_unavailable_retries_then_succeeds() -> None:
+    calls: list = []
 
-        def handler(request: httpx2.Request, _s=status, _calls=calls) -> httpx2.Response:
-            _calls.append(request)
-            if len(_calls) == 1:
-                return httpx2.Response(_s, json={"error": {"code": "BUSY", "message": "slow down"}})
-            return httpx2.Response(200, json=SEARCH_BODY)
+    def handler(request: httpx2.Request, _calls=calls) -> httpx2.Response:
+        _calls.append(request)
+        if len(_calls) == 1:
+            return httpx2.Response(503, json={"error": {"code": "BUSY", "message": "try later"}})
+        return httpx2.Response(200, json=SEARCH_BODY)
 
-        data = asyncio.run(_client(handler, max_retries=1).search("go"))
-        assert data == SEARCH_BODY
-        assert len(calls) == 2, f"status {status} must retry once"
+    data = asyncio.run(_client(handler, max_retries=1).search("go"))
+    assert data == SEARCH_BODY
+    assert len(calls) == 2
+
+
+def test_per_minute_rate_limit_does_not_retry() -> None:
+    calls: list = []
+
+    def handler(request: httpx2.Request, _calls=calls) -> httpx2.Response:
+        _calls.append(request)
+        return httpx2.Response(
+            429, json={"error": {"code": "RATE_LIMIT_EXCEEDED", "message": "slow down"}}
+        )
+
+    with pytest.raises(TinyFishError, match="rate limit"):
+        asyncio.run(_client(handler).search("go"))
+    assert len(calls) == 1
 
 
 def test_retry_exhaustion_raises_last_error() -> None:

@@ -121,7 +121,12 @@ def test_none_budgets_disable_guards() -> None:
 
 
 def test_non_streaming_model_returns_whole_message_with_tool_calls() -> None:
-    tool_call = {"name": "get_current_utc_time", "args": {}, "id": "call_1", "type": "tool_call"}
+    tool_call = {
+        "name": "convert_salary_period",
+        "args": {"amount": 65, "from_period": "hourly", "to_period": "annual"},
+        "id": "call_1",
+        "type": "tool_call",
+    }
 
     def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
         _ = (messages, tools_bound)

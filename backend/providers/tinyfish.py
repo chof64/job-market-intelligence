@@ -211,8 +211,11 @@ class TinyFishClient:
                     status=status,
                     code=code,
                 )
-            raise _RetryableError(
-                f"TinyFish rate limit exceeded (429): {message}", status=status, code=code
+            raise TinyFishError(
+                "TinyFish per-minute rate limit exceeded (429). Answer with "
+                "information gathered so far instead of retrying.",
+                status=status,
+                code=code,
             )
         if status == 503:
             raise _RetryableError(

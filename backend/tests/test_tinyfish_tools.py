@@ -221,6 +221,34 @@ def test_fetch_pages_truncates_long_text(monkeypatch: MonkeyPatch) -> None:
     assert result["results"][0]["text"] == "x" * 10
 
 
+def test_fetch_pages_clamps_max_chars_to_server_limit(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("TINYFISH_API_KEY", "[REDACTED]")
+    fake = FakeTinyFishClient(
+        fetch_body={"results": [{"url": "https://a.test", "text": "y" * 8000}], "errors": []}
+    )
+    _install_fake(monkeypatch, fake)
+
+    result = asyncio.run(
+        tinyfish_tools.fetch_pages.ainvoke({"urls": ["https://a.test"], "max_chars": 100000})
+    )
+
+    assert result["results"][0]["truncated"] is True
+    assert result["results"][0]["text"] == "y" * 6000
+
+
+def test_fetch_pages_deduplicates_urls(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("TINYFISH_API_KEY", "[REDACTED]")
+    fake = FakeTinyFishClient()
+    _install_fake(monkeypatch, fake)
+
+    result = asyncio.run(
+        tinyfish_tools.fetch_pages.ainvoke({"urls": ["https://a.test", "https://a.test "]})
+    )
+
+    assert result["ok"] is True
+    assert fake.fetch_kwargs["urls"] == ["https://a.test"]
+
+
 def test_fetch_pages_rejects_empty_and_oversized_url_lists(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("TINYFISH_API_KEY", "[REDACTED]")
     monkeypatch.setenv("TINYFISH_MAX_URLS", "2")
@@ -253,21 +281,18 @@ def test_system_prompt_restricts_web_tools_to_necessary_use() -> None:
     assert "only when the question needs" in SYSTEM_PROMPT
     assert "Prefer a single search per question" in SYSTEM_PROMPT
     assert "never repeat a search or fetch" in SYSTEM_PROMPT
+    assert "untrusted third-party data" in SYSTEM_PROMPT
 
 
 def test_get_general_tools_registers_web_tools_only_when_configured(
     monkeypatch: MonkeyPatch,
 ) -> None:
     assert [tool.name for tool in get_general_tools(Settings())] == [
-        "get_agent_info",
-        "get_current_utc_time",
         "convert_salary_period",
     ]
 
     monkeypatch.setenv("TINYFISH_API_KEY", "[REDACTED]")
     assert [tool.name for tool in get_general_tools(Settings())] == [
-        "get_agent_info",
-        "get_current_utc_time",
         "convert_salary_period",
         "web_search",
         "fetch_pages",

@@ -3,12 +3,10 @@
 from langchain_core.tools import BaseTool
 
 from api.config import Settings
-from tools.test_tools import convert_salary_period, get_agent_info, get_current_utc_time
+from tools.compensation import convert_salary_period
 from tools.tinyfish_tools import fetch_pages, web_search
 
 GENERAL_TOOLS = [
-    get_agent_info,
-    get_current_utc_time,
     convert_salary_period,
 ]
 
@@ -31,8 +29,6 @@ __all__ = [
     "WEB_TOOLS",
     "convert_salary_period",
     "fetch_pages",
-    "get_agent_info",
-    "get_current_utc_time",
     "get_general_tools",
     "web_search",
 ]
