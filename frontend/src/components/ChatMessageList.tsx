@@ -1,8 +1,7 @@
 import { useEffect, useRef } from "react";
-import { Loader2 } from "lucide-react";
 
 import type { ChatResponse } from "@/api/chat";
-import { AssistantBlocks } from "@/components/AssistantBlocks";
+import { AssistantBlocks, StreamingAssistantView } from "@/components/AssistantBlocks";
 import { Button } from "@/components/ui/button";
 
 export interface ChatTurn {
@@ -10,6 +9,10 @@ export interface ChatTurn {
   role: "user" | "assistant";
   content: string;
   response?: ChatResponse;
+  streaming?: boolean;
+  streamText?: string;
+  streamMsg?: number;
+  status?: string | null;
 }
 
 interface ChatMessageListProps {
@@ -30,14 +33,17 @@ export function ChatMessageList({
   onSelectPrompt,
 }: ChatMessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
+  const isStreaming = messages.some((turn) => turn.streaming);
+  const streamedLength = messages.reduce((total, turn) => total + (turn.streamText?.length ?? 0), 0);
 
   useEffect(() => {
     const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     bottomRef.current?.scrollIntoView({
-      behavior: prefersReducedMotion ? "auto" : "smooth",
+      // Token-by-token growth scrolls instantly; queued smooth scrolls lag the stream.
+      behavior: prefersReducedMotion || isStreaming ? "auto" : "smooth",
       block: "end",
     });
-  }, [messages.length, isSending]);
+  }, [messages.length, isSending, isStreaming, streamedLength]);
 
   if (messages.length === 0 && !isSending) {
     return (
@@ -86,6 +92,37 @@ export function ChatMessageList({
             );
           }
 
+          if (turn.streaming) {
+            const hasStreamedText = (turn.streamText?.trim() ?? "") !== "";
+            const statusLine = turn.status?.trim() || (!hasStreamedText ? "Generating…" : null);
+            return (
+              <div key={turn.id} className="flex flex-col items-start gap-3">
+                {hasStreamedText && (
+                  <div className="w-full min-w-0 text-[15px] text-foreground">
+                    <StreamingAssistantView text={turn.streamText ?? ""} />
+                  </div>
+                )}
+                {statusLine && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="jmi-enter flex items-center gap-2 py-1 text-sm text-muted-foreground"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex items-center gap-1 motion-safe:animate-pulse"
+                    >
+                      <span className="size-1.5 rounded-full bg-current" />
+                      <span className="size-1.5 rounded-full bg-current" />
+                      <span className="size-1.5 rounded-full bg-current" />
+                    </span>
+                    <span>{statusLine}</span>
+                  </div>
+                )}
+              </div>
+            );
+          }
+
           const response = turn.response;
           return (
             <div key={turn.id} className="flex flex-col items-start gap-3">
@@ -118,17 +155,6 @@ export function ChatMessageList({
             </div>
           );
         })}
-
-        {isSending && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="jmi-enter flex items-center gap-2 py-1 text-sm text-muted-foreground"
-          >
-            <Loader2 className="size-4 motion-safe:animate-spin" aria-hidden="true" />
-            <span>Thinking…</span>
-          </div>
-        )}
 
         <div ref={bottomRef} />
       </div>

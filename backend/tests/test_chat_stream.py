@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from pytest import MonkeyPatch
 
 from api.main import create_app
-from tests.conftest import FakeChatModel
+from tests.conftest import ChunkedFakeChatModel, FakeChatModel
 
 
 def parse_sse_frames(body: str) -> list[tuple[str, Any]]:
@@ -81,15 +81,20 @@ def test_chat_stream_heartbeats_during_slow_turn(monkeypatch: MonkeyPatch) -> No
     class SlowTurnGraph:
         """Graph stub whose turn result arrives after a delay."""
 
-        async def ainvoke(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        async def astream(self, *args: Any, **kwargs: Any) -> Any:
             _ = (args, kwargs)
             await asyncio.sleep(0.2)
-            return {
-                "assistant_reply": "Slow reply",
-                "blocks": [],
-                "next_prompts": ["Follow up"],
-                "tools_used": [],
-            }
+            yield (
+                "updates",
+                {
+                    "finalize": {
+                        "assistant_reply": "Slow reply",
+                        "blocks": [],
+                        "next_prompts": ["Follow up"],
+                        "tools_used": [],
+                    }
+                },
+            )
 
     app.state.general_graph = SlowTurnGraph()
     app.state.settings.chat_stream_heartbeat_seconds = 0.05
@@ -116,13 +121,14 @@ def test_chat_stream_safety_cap_emits_error_event(monkeypatch: MonkeyPatch) -> N
         def __init__(self) -> None:
             self.cancelled = False
 
-        async def ainvoke(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        async def astream(self, *args: Any, **kwargs: Any) -> Any:
             _ = (args, kwargs)
             try:
                 await asyncio.sleep(5)
             except asyncio.CancelledError:
                 self.cancelled = True
                 raise
+            yield ("updates", {})
             raise AssertionError("HangingGraph should have been cancelled")
 
     hanging = HangingGraph()
@@ -185,6 +191,132 @@ def test_chat_stream_rejects_blank_message(monkeypatch: MonkeyPatch) -> None:
     response = client.post("/chat/stream", json={"message": "   \n  "})
 
     assert response.status_code == 422
+
+
+def test_chat_stream_emits_token_deltas_for_chunked_model(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    app = create_app()
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
+        return AIMessage(content="Hello streaming world")
+
+    app.state.llm_factory = lambda _settings: ChunkedFakeChatModel(responder=responder)
+    client = TestClient(app)
+
+    response = client.post("/chat/stream", json={"message": "Hi"})
+
+    assert response.status_code == 200
+    frames = parse_sse_frames(response.text)
+    assert frames[0][0] == "started"
+    assert frames[-1][0] == "complete"
+
+    tokens = [data for name, data in frames if name == "token"]
+    assert len(tokens) > 1
+    assert "".join(token["text"] for token in tokens) == "Hello streaming world"
+    assert {token["msg"] for token in tokens} == {0}
+    assert frames[-1][1]["message"] == "Hello streaming world"
+
+
+def test_chat_stream_emits_status_and_new_message_index_across_tool_calls(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    app = create_app()
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = tools_bound
+        if not any(isinstance(msg, ToolMessage) for msg in messages):
+            return AIMessage(
+                content="Let me check.",
+                tool_calls=[
+                    {
+                        "name": "get_current_utc_time",
+                        "args": {},
+                        "id": "call_utc",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        return AIMessage(content="Checked the time.")
+
+    app.state.llm_factory = lambda _settings: ChunkedFakeChatModel(responder=responder)
+    client = TestClient(app)
+
+    response = client.post("/chat/stream", json={"message": "What time is it?"})
+
+    assert response.status_code == 200
+    frames = parse_sse_frames(response.text)
+    names = [name for name, _data in frames]
+    assert names[0] == "started"
+    assert names[-1] == "complete"
+    assert "status" in names
+    assert "token" in names
+
+    status = next(data for name, data in frames if name == "status")
+    assert status["tools"] == ["get_current_utc_time"]
+
+    tokens = [data for name, data in frames if name == "token"]
+    assert "".join(token["text"] for token in tokens if token["msg"] == 0) == "Let me check."
+    assert "".join(token["text"] for token in tokens if token["msg"] == 1) == "Checked the time."
+    assert frames[-1][1]["message"] == "Checked the time."
+    assert frames[-1][1]["tools_used"] == ["get_current_utc_time"]
+
+
+def test_chat_stream_flushes_whole_message_for_non_streaming_model(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    app = create_app()
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
+        return AIMessage(content="Whole reply at once.")
+
+    app.state.llm_factory = lambda _settings: FakeChatModel(responder=responder)
+    client = TestClient(app)
+
+    response = client.post("/chat/stream", json={"message": "Hi"})
+
+    assert response.status_code == 200
+    frames = parse_sse_frames(response.text)
+    tokens = [data for name, data in frames if name == "token"]
+    assert tokens == [{"text": "Whole reply at once.", "msg": 0}]
+    assert frames[-1][1]["message"] == "Whole reply at once."
+
+
+def test_chat_stream_skips_tool_call_preamble_for_non_streaming_model(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    app = create_app()
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = tools_bound
+        if not any(isinstance(msg, ToolMessage) for msg in messages):
+            return AIMessage(
+                content="Let me check the time.",
+                tool_calls=[
+                    {
+                        "name": "get_current_utc_time",
+                        "args": {},
+                        "id": "call_utc",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        return AIMessage(content="Fetched live server UTC time.")
+
+    app.state.llm_factory = lambda _settings: FakeChatModel(responder=responder)
+    client = TestClient(app)
+
+    response = client.post("/chat/stream", json={"message": "What time is it?"})
+
+    assert response.status_code == 200
+    frames = parse_sse_frames(response.text)
+    tokens = [data for name, data in frames if name == "token"]
+    assert tokens == [{"text": "Fetched live server UTC time.", "msg": 1}]
+    assert frames[-1][1]["message"] == "Fetched live server UTC time."
 
 
 def test_chat_stream_maintains_thread_continuity(monkeypatch: MonkeyPatch) -> None:

@@ -10,7 +10,7 @@ from langchain_core.messages import (
 )
 
 from schemas.chat import MarkdownBlock, OpenUIBlock
-from tests.conftest import FakeChatModel
+from tests.conftest import ChunkedFakeChatModel, FakeChatModel
 from workflows.general import build_general_graph
 from workflows.general.nodes import (
     DEFAULT_NEXT_PROMPTS,
@@ -355,6 +355,33 @@ def test_tool_limit_guidance_reaches_model_when_cap_is_zero() -> None:
     assert seen["limit_guidance"] is True
     assert response.message == "Answered without tools."
     assert response.tools_used == []
+
+
+def test_chunked_streaming_model_preserves_tool_routing() -> None:
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = tools_bound
+        if not any(isinstance(msg, ToolMessage) for msg in messages):
+            return AIMessage(
+                content="Let me check.",
+                tool_calls=[
+                    {
+                        "name": "get_current_utc_time",
+                        "args": {},
+                        "id": "call_utc",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        return AIMessage(content="Checked the time.")
+
+    llm = ChunkedFakeChatModel(responder=responder)
+    graph = build_general_graph(llm)
+
+    response = asyncio.run(run_chat_turn(graph, message="What time is it?"))
+
+    assert len(llm.calls) == 2
+    assert response.tools_used == ["get_current_utc_time"]
+    assert response.message == "Checked the time."
 
 
 def test_malformed_openui_fence_falls_back_to_markdown_block() -> None:

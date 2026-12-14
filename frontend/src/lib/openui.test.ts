@@ -3,8 +3,10 @@ import type { ActionEvent } from "@openuidev/react-lang";
 
 import {
   canRenderOpenUI,
+  extractStreamableOpenUI,
   formatOpenUIActionPrompt,
   normalizeOpenUICode,
+  stripNextPromptsFence,
 } from "./openui";
 
 describe("normalizeOpenUICode", () => {
@@ -64,6 +66,63 @@ describe("canRenderOpenUI", () => {
     ].join("\n");
 
     expect(canRenderOpenUI(partial)).toBe(true);
+  });
+});
+
+describe("stripNextPromptsFence", () => {
+  test("cuts the stream at the fence start, including partial fences", () => {
+    expect(
+      stripNextPromptsFence('root = Card([t])\nt = TextContent("Hi")\n\n```next_prompts\n- Follow up\n```'),
+    ).toBe('root = Card([t])\nt = TextContent("Hi")');
+    expect(stripNextPromptsFence('root = Card([t])\n\n```next_prompts')).toBe("root = Card([t])");
+  });
+
+  test("matches hyphenated, tilde, and indented fence variants", () => {
+    expect(stripNextPromptsFence("Intro\n\n  ```next-prompts\n- x")).toBe("Intro");
+    expect(stripNextPromptsFence("Intro\n\n~~~next_prompts extra\n- x")).toBe("Intro");
+    expect(stripNextPromptsFence("Intro\n\n```NEXT_PROMPTS\n- x")).toBe("Intro");
+  });
+
+  test("leaves streams without a prompts fence untouched", () => {
+    expect(stripNextPromptsFence('root = Card([t])\nt = TextContent("Hi")')).toBe(
+      'root = Card([t])\nt = TextContent("Hi")',
+    );
+    expect(stripNextPromptsFence("plain **markdown**")).toBe("plain **markdown**");
+  });
+});
+
+describe("extractStreamableOpenUI", () => {
+  test("returns bare root programs including partial prefixes", () => {
+    expect(extractStreamableOpenUI("root = Card([t])")).toBe("root = Card([t])");
+    expect(extractStreamableOpenUI("root = Card([t])\nt = TextContent(\"Hel")).toBe(
+      "root = Card([t])\nt = TextContent(\"Hel",
+    );
+  });
+
+  test("extracts fenced bodies up to the closing fence and drops prompts", () => {
+    expect(
+      extractStreamableOpenUI(
+        'Here is the breakdown:\n\n```openui\nroot = Card([t])\nt = TextContent("Hi")\n```\n\n```next_prompts\n- x\n```',
+      ),
+    ).toBe('root = Card([t])\nt = TextContent("Hi")');
+    expect(extractStreamableOpenUI("Intro\n\n```openui\nroot = Card([t])")).toBe(
+      "root = Card([t])",
+    );
+  });
+
+  test("returns null for prose so it renders as Markdown", () => {
+    expect(extractStreamableOpenUI("Hello **there**")).toBeNull();
+    expect(extractStreamableOpenUI("")).toBeNull();
+    expect(extractStreamableOpenUI("```next_prompts\n- x")).toBeNull();
+    expect(extractStreamableOpenUI("root cellar ideas")).toBeNull();
+    expect(extractStreamableOpenUI("root = 5")).toBeNull();
+  });
+
+  test("holds bare-root prefixes blank until the program can parse", () => {
+    expect(extractStreamableOpenUI("r")).toBe("");
+    expect(extractStreamableOpenUI("root =")).toBe("");
+    expect(extractStreamableOpenUI("root = Car")).toBe("");
+    expect(extractStreamableOpenUI("root = Card(")).toBe("root = Card(");
   });
 });
 

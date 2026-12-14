@@ -119,9 +119,10 @@ async def chat_turn(payload: ChatRequest, request: Request) -> ChatResponse:
 async def chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
     """Stream one conversational turn as server-sent events with heartbeats.
 
-    Emits a started frame, ping frames while the workflow runs, then a
-    terminal complete frame (or error frame). Clients use an idle timeout
-    instead of a total deadline: any frame proves the turn is still alive.
+    Emits a started frame, token deltas and tool status frames as the turn
+    runs, ping frames during quiet stretches, then a terminal complete frame
+    (or error frame). Clients use an idle timeout instead of a total
+    deadline: any frame proves the turn is still alive.
     """
     settings: Settings = request.app.state.settings
     try:
