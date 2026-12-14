@@ -111,6 +111,8 @@ export function App() {
           return;
         }
         setMessages((prev) => prev.filter((turn) => turn.id !== assistantTurnId));
+        // Safe to display: streamChatMessage only throws generic, user-safe
+        // messages; server detail never reaches this point verbatim.
         const message =
           err instanceof Error ? err.message : "Failed to get a response from the chat agent.";
         setChatError(message);

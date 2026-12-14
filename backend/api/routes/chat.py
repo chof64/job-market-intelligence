@@ -20,17 +20,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
-def _sanitize_error_detail(exc: Exception, api_key: str) -> str:
-    """Format an upstream exception message without exposing credentials."""
-    raw = " ".join(str(exc).split()).strip()
-    secret = api_key.strip()
-    if secret and secret in raw:
-        raw = raw.replace(secret, "[REDACTED]")
-    if len(raw) > 240:
-        raw = f"{raw[:237]}..."
-    if raw:
-        return f"LLM provider error ({type(exc).__name__}): {raw}"
-    return f"LLM provider error ({type(exc).__name__})"
+# Public error contract: clients receive only a generic, user-safe message
+# plus a stable machine-readable code. Full exception details (type,
+# message, traceback) stay in server logs, where the future logging service
+# can collect them. Never put str(exc) in a response.
+PUBLIC_SERVICE_UNAVAILABLE = "Chat service is temporarily unavailable. Please try again later."
+PUBLIC_TIMEOUT = "The request took too long to complete. Please try again or simplify your question."
+PUBLIC_UPSTREAM_ERROR = "Something went wrong while processing your request. Please try again."
 
 
 def _get_or_create_graph(request: Request) -> Any:
@@ -57,15 +53,14 @@ async def _wait_for_disconnect(request: Request) -> None:
         await asyncio.sleep(0.2)
 
 
-def _error_frame(status: int, detail: str) -> str:
-    """Format a terminal SSE error event."""
-    return f"event: error\ndata: {json.dumps({'status': status, 'detail': detail})}\n\n"
+def _error_frame(status: int, code: str, detail: str) -> str:
+    """Format a terminal SSE error event with a generic public message."""
+    return f"event: error\ndata: {json.dumps({'status': status, 'code': code, 'detail': detail})}\n\n"
 
 
 @router.post("", response_model=ChatResponse)
 async def chat_turn(payload: ChatRequest, request: Request) -> ChatResponse:
     """Run one conversational turn through the general workflow."""
-    settings: Settings = request.app.state.settings
     try:
         graph = _get_or_create_graph(request)
         turn_task = asyncio.ensure_future(
@@ -101,16 +96,16 @@ async def chat_turn(payload: ChatRequest, request: Request) -> ChatResponse:
     except HTTPException:
         raise
     except LLMConfigurationError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        # Config detail (env var names, file paths) stays server-side.
+        logger.error("Chat turn unavailable: LLM not configured: %s", exc)
+        raise HTTPException(status_code=503, detail=PUBLIC_SERVICE_UNAVAILABLE) from exc
     except LLMStreamTimeoutError as exc:
         logger.warning("Chat turn hit provider streaming budget: %s", exc)
-        raise HTTPException(status_code=504, detail=str(exc)) from exc
-    except Exception as exc:
+        raise HTTPException(status_code=504, detail=PUBLIC_TIMEOUT) from exc
+    except Exception:
+        # Full traceback goes to server logs only; the client gets a generic message.
         logger.exception("Chat turn failed for workflow=general")
-        raise HTTPException(
-            status_code=502,
-            detail=_sanitize_error_detail(exc, settings.llm_api_key),
-        ) from exc
+        raise HTTPException(status_code=502, detail=PUBLIC_UPSTREAM_ERROR) from None
 
 
 @router.post("/stream")
@@ -126,13 +121,11 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
     try:
         graph = _get_or_create_graph(request)
     except LLMConfigurationError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except Exception as exc:
+        logger.error("Chat stream unavailable: LLM not configured: %s", exc)
+        raise HTTPException(status_code=503, detail=PUBLIC_SERVICE_UNAVAILABLE) from exc
+    except Exception:
         logger.exception("Chat stream failed before streaming for workflow=general")
-        raise HTTPException(
-            status_code=502,
-            detail=_sanitize_error_detail(exc, settings.llm_api_key),
-        ) from exc
+        raise HTTPException(status_code=502, detail=PUBLIC_UPSTREAM_ERROR) from None
 
     async def _event_stream() -> AsyncIterator[str]:
         try:
@@ -149,21 +142,17 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
                 yield f"event: {name}\ndata: {json.dumps(data)}\n\n"
         except LLMStreamTimeoutError as exc:
             # Before TimeoutError: provider slowness reports its own budget,
-            # not the stream safety cap.
+            # not the stream safety cap. Budgets stay in logs only.
             logger.warning("Chat stream hit provider streaming budget: %s", exc)
-            yield _error_frame(504, str(exc))
+            yield _error_frame(504, "provider_timeout", PUBLIC_TIMEOUT)
         except TimeoutError:
             logger.warning(
                 "Chat stream exceeded %.1fs budget", settings.chat_stream_timeout_seconds
             )
-            yield _error_frame(
-                504,
-                f"Chat stream timed out after {settings.chat_stream_timeout_seconds:g}s. "
-                "Please try a simpler question or retry.",
-            )
-        except Exception as exc:
+            yield _error_frame(504, "stream_timeout", PUBLIC_TIMEOUT)
+        except Exception:
             logger.exception("Chat stream failed for workflow=general")
-            yield _error_frame(502, _sanitize_error_detail(exc, settings.llm_api_key))
+            yield _error_frame(502, "upstream_error", PUBLIC_UPSTREAM_ERROR)
 
     return StreamingResponse(
         _event_stream(),

@@ -10,7 +10,12 @@ from pytest import MonkeyPatch
 
 from api.config import Settings
 from api.main import create_app
-from api.routes.chat import chat_turn
+from api.routes.chat import (
+    PUBLIC_SERVICE_UNAVAILABLE,
+    PUBLIC_TIMEOUT,
+    PUBLIC_UPSTREAM_ERROR,
+    chat_turn,
+)
 from providers.llm import get_chat_model
 from schemas.chat import ChatRequest
 from tests.conftest import ChunkedFakeChatModel, FakeChatModel
@@ -23,7 +28,11 @@ def test_chat_returns_503_when_llm_unconfigured(monkeypatch: MonkeyPatch) -> Non
 
     response = client.post("/chat", json={"message": "Hello"})
     assert response.status_code == 503
-    assert "LLM_API_KEY" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert detail == PUBLIC_SERVICE_UNAVAILABLE
+    # Config internals stay in server logs, never in the response.
+    assert "LLM_API_KEY" not in detail
+    assert ".env" not in detail
 
 
 def test_chat_returns_200_and_maintains_thread_continuity(monkeypatch: MonkeyPatch) -> None:
@@ -131,7 +140,8 @@ def test_chat_maps_factory_error_to_502_without_leaking_key(monkeypatch: MonkeyP
     response = client.post("/chat", json={"message": "Hello"})
     assert response.status_code == 502
     assert secret_key not in response.text
-    assert "[REDACTED]" in response.json()["detail"]
+    assert response.json()["detail"] == PUBLIC_UPSTREAM_ERROR
+    assert "Invalid endpoint config" not in response.text
 
 
 def test_get_chat_model_constructs_openai_client() -> None:
@@ -211,7 +221,7 @@ def test_chat_maps_slow_first_token_to_504(monkeypatch: MonkeyPatch) -> None:
     response = client.post("/chat", json={"message": "Hello"})
 
     assert response.status_code == 504
-    assert "first token" in response.json()["detail"]
+    assert response.json()["detail"] == PUBLIC_TIMEOUT
 
 
 def test_chat_cancels_turn_when_client_disconnects(monkeypatch: MonkeyPatch) -> None:
@@ -255,4 +265,5 @@ def test_chat_maps_upstream_error_to_502_without_leaking_key(monkeypatch: Monkey
     response = client.post("/chat", json={"message": "Hello"})
     assert response.status_code == 502
     assert secret_key not in response.text
-    assert "[REDACTED]" in response.json()["detail"]
+    assert response.json()["detail"] == PUBLIC_UPSTREAM_ERROR
+    assert "Connection rejected" not in response.text

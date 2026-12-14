@@ -9,6 +9,11 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from pytest import MonkeyPatch
 
 from api.main import create_app
+from api.routes.chat import (
+    PUBLIC_SERVICE_UNAVAILABLE,
+    PUBLIC_TIMEOUT,
+    PUBLIC_UPSTREAM_ERROR,
+)
 from tests.conftest import ChunkedFakeChatModel, FakeChatModel
 from workflows.general import build_general_graph
 from workflows.router import run_chat_stream
@@ -148,7 +153,8 @@ def test_chat_stream_safety_cap_emits_error_event(monkeypatch: MonkeyPatch) -> N
     assert frames[0][0] == "started"
     assert frames[-1][0] == "error"
     assert frames[-1][1]["status"] == 504
-    assert "timed out" in frames[-1][1]["detail"]
+    assert frames[-1][1]["code"] == "stream_timeout"
+    assert frames[-1][1]["detail"] == PUBLIC_TIMEOUT
     assert hanging.cancelled
 
 
@@ -173,7 +179,9 @@ def test_chat_stream_maps_upstream_error_to_502_event_without_leaking_key(
     frames = parse_sse_frames(response.text)
     assert frames[-1][0] == "error"
     assert frames[-1][1]["status"] == 502
-    assert "[REDACTED]" in frames[-1][1]["detail"]
+    assert frames[-1][1]["code"] == "upstream_error"
+    assert frames[-1][1]["detail"] == PUBLIC_UPSTREAM_ERROR
+    assert "Connection rejected" not in response.text
 
 
 def test_chat_stream_returns_503_before_streaming_when_llm_unconfigured(
@@ -185,7 +193,7 @@ def test_chat_stream_returns_503_before_streaming_when_llm_unconfigured(
     response = client.post("/chat/stream", json={"message": "Hello"})
 
     assert response.status_code == 503
-    assert "LLM_API_KEY" in response.json()["detail"]
+    assert response.json()["detail"] == PUBLIC_SERVICE_UNAVAILABLE
 
 
 def test_chat_stream_rejects_blank_message(monkeypatch: MonkeyPatch) -> None:
@@ -344,7 +352,8 @@ def test_chat_stream_maps_slow_first_token_to_error_event(monkeypatch: MonkeyPat
     assert frames[0][0] == "started"
     assert frames[-1][0] == "error"
     assert frames[-1][1]["status"] == 504
-    assert "first token" in frames[-1][1]["detail"]
+    assert frames[-1][1]["code"] == "provider_timeout"
+    assert frames[-1][1]["detail"] == PUBLIC_TIMEOUT
 
 
 def test_chat_stream_emits_tokens_before_provider_finishes() -> None:

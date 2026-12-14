@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 process.env.VITE_API_BASE_URL = "https://api.example.test";
 
-const { CHAT_IDLE_TIMEOUT_MS, sendChatMessage, streamChatMessage } = await import("./chat");
+const { CHAT_IDLE_TIMEOUT_MS, GENERIC_CHAT_ERROR, sendChatMessage, streamChatMessage } =
+  await import("./chat");
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -68,30 +69,73 @@ describe("sendChatMessage", () => {
     expect(response).toEqual(completePayload);
   });
 
-  test("throws the server detail on an error frame", async () => {
+  test("maps error frames to a generic message without echoing server detail", async () => {
     mockFetch(
-      new Response(streamOf([frame("started", {}), frame("error", { status: 502, detail: "boom" })]), {
-        status: 200,
-      }),
+      new Response(
+        streamOf([
+          frame("started", {}),
+          frame("error", {
+            status: 502,
+            code: "upstream_error",
+            detail: "LLM provider error (RuntimeError): connection string postgres://...",
+          }),
+        ]),
+        { status: 200 },
+      ),
     );
 
     const error = await sendChatMessage({ message: "Hi" }).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe("boom");
+    expect((error as Error).message).toBe(GENERIC_CHAT_ERROR);
+    expect((error as Error).message).not.toContain("postgres://");
   });
 
-  test("falls back to status text when the error frame has no detail", async () => {
+  test("maps error frames to friendly messages by status code", async () => {
     mockFetch(new Response(streamOf([frame("error", { status: 503 })]), { status: 200 }));
+    const unavailable = await sendChatMessage({ message: "Hi" }).catch((err: unknown) => err);
+    expect((unavailable as Error).message).toBe(
+      "Chat service is temporarily unavailable. Please try again later.",
+    );
+
+    mockFetch(
+      new Response(streamOf([frame("error", { status: 504, code: "stream_timeout" })]), {
+        status: 200,
+      }),
+    );
+    const timedOut = await sendChatMessage({ message: "Hi" }).catch((err: unknown) => err);
+    expect((timedOut as Error).message).toBe(
+      "The request took too long to complete. Please try again or simplify your question.",
+    );
+  });
+
+  test("maps error frames by code even without a status", async () => {
+    mockFetch(
+      new Response(streamOf([frame("error", { code: "provider_timeout" })]), { status: 200 }),
+    );
 
     const error = await sendChatMessage({ message: "Hi" }).catch((err: unknown) => err);
-    expect((error as Error).message).toBe("Request failed with status 503");
+    expect((error as Error).message).toBe(
+      "The request took too long to complete. Please try again or simplify your question.",
+    );
   });
 
-  test("throws the JSON detail on a non-OK response", async () => {
+  test("echoes validation detail on 422 responses", async () => {
     mockFetch(new Response(JSON.stringify({ detail: "bad request" }), { status: 422 }));
 
     const error = await sendChatMessage({ message: "Hi" }).catch((err: unknown) => err);
     expect((error as Error).message).toBe("bad request");
+  });
+
+  test("ignores server detail on non-OK, non-422 responses", async () => {
+    mockFetch(
+      new Response(JSON.stringify({ detail: "LLM provider error (RuntimeError): boom" }), {
+        status: 502,
+      }),
+    );
+
+    const error = await sendChatMessage({ message: "Hi" }).catch((err: unknown) => err);
+    expect((error as Error).message).toBe(GENERIC_CHAT_ERROR);
+    expect((error as Error).message).not.toContain("boom");
   });
 
   test("throws when the stream ends without a terminal frame", async () => {
@@ -152,6 +196,17 @@ describe("sendChatMessage", () => {
         { status: 200 },
       ),
     );
+
+    const error = await sendChatMessage({ message: "Hi" }).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("Lost connection to the chat server.");
+    expect((error as Error).cause).toBeInstanceOf(TypeError);
+  });
+
+  test("wraps fetch rejections in a friendly error", async () => {
+    globalThis.fetch = (async () => {
+      throw new TypeError("Failed to fetch");
+    }) as typeof fetch;
 
     const error = await sendChatMessage({ message: "Hi" }).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(Error);
@@ -282,7 +337,7 @@ describe("streamChatMessage", () => {
     ).catch((err: unknown) => err);
 
     expect(tokens).toEqual(["partial"]);
-    expect((error as Error).message).toBe("boom");
+    expect((error as Error).message).toBe(GENERIC_CHAT_ERROR);
   });
 });
 

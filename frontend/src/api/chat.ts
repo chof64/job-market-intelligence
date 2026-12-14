@@ -80,39 +80,63 @@ function parseSseFrame(frame: string): SseFrame | null {
   }
 }
 
-async function readErrorMessage(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as {
-      detail?: string | Array<{ msg?: string }>;
-    };
-    if (typeof body.detail === "string" && body.detail.trim()) {
-      return body.detail.trim();
-    }
-    if (Array.isArray(body.detail)) {
-      const messages = body.detail
-        .map((item) => item?.msg?.trim())
-        .filter((msg): msg is string => Boolean(msg));
-      if (messages.length > 0) {
-        return messages.join("; ");
-      }
-    }
-  } catch {
-    // Ignore non-JSON error bodies and fall back to status text.
+// User-safe error messages. Server-provided detail is never shown verbatim
+// (except 422 validation feedback about the user's own input) so upstream
+// internals can't leak into the UI. Detailed diagnostics stay in backend logs.
+export const GENERIC_CHAT_ERROR =
+  "Something went wrong while processing your request. Please try again.";
+const SERVICE_UNAVAILABLE_ERROR =
+  "Chat service is temporarily unavailable. Please try again later.";
+const TIMEOUT_ERROR =
+  "The request took too long to complete. Please try again or simplify your question.";
+const INVALID_REQUEST_ERROR = "Please check your message and try again.";
+
+function publicErrorMessage(status: unknown, code?: unknown): string {
+  if (code === "provider_timeout" || code === "stream_timeout" || status === 504) {
+    return TIMEOUT_ERROR;
   }
-  return `Request failed with status ${response.status}`;
+  if (code === "service_unavailable" || status === 503) {
+    return SERVICE_UNAVAILABLE_ERROR;
+  }
+  if (status === 422) {
+    return INVALID_REQUEST_ERROR;
+  }
+  return GENERIC_CHAT_ERROR;
+}
+
+async function readErrorMessage(response: Response): Promise<string> {
+  // Only 422 validation errors echo server detail: they describe the user's
+  // own input ("Message must not be empty.") and carry no upstream internals.
+  if (response.status === 422) {
+    try {
+      const body = (await response.json()) as {
+        detail?: string | Array<{ msg?: string }>;
+      };
+      if (typeof body.detail === "string" && body.detail.trim()) {
+        return body.detail.trim();
+      }
+      if (Array.isArray(body.detail)) {
+        const messages = body.detail
+          .map((item) => item?.msg?.trim())
+          .filter((msg): msg is string => Boolean(msg));
+        if (messages.length > 0) {
+          return messages.join("; ");
+        }
+      }
+    } catch {
+      // Ignore non-JSON error bodies and fall back below.
+    }
+    return INVALID_REQUEST_ERROR;
+  }
+  return publicErrorMessage(response.status);
 }
 
 function readStreamErrorMessage(data: unknown): string {
   if (typeof data === "object" && data !== null) {
-    const record = data as { detail?: unknown; status?: unknown };
-    if (typeof record.detail === "string" && record.detail.trim()) {
-      return record.detail.trim();
-    }
-    if (typeof record.status === "number") {
-      return `Request failed with status ${record.status}`;
-    }
+    const record = data as { code?: unknown; status?: unknown };
+    return publicErrorMessage(record.status, record.code);
   }
-  return "Chat stream ended with an error.";
+  return GENERIC_CHAT_ERROR;
 }
 
 function asStartedEvent(data: unknown): ChatStartedEvent | null {
@@ -158,23 +182,34 @@ export async function streamChatMessage(
   options?: SendChatMessageOptions,
 ): Promise<ChatResponse> {
   if (!API_BASE_URL) {
-    throw new Error("VITE_API_BASE_URL is not configured.");
+    // Build/deploy misconfiguration: keep the env var name out of the UI.
+    throw new Error(SERVICE_UNAVAILABLE_ERROR, {
+      cause: new Error("VITE_API_BASE_URL is not configured."),
+    });
   }
 
   const idleTimeoutMs = options?.idleTimeoutMs ?? CHAT_IDLE_TIMEOUT_MS;
 
-  const response = await fetch(`${API_BASE_URL}/chat/stream`, {
-    method: "POST",
-    headers: {
-      Accept: "text/event-stream",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      message: payload.message,
-      thread_id: payload.thread_id ?? null,
-    }),
-    signal,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/chat/stream`, {
+      method: "POST",
+      headers: {
+        Accept: "text/event-stream",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        message: payload.message,
+        thread_id: payload.thread_id ?? null,
+      }),
+      signal,
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
+    throw new Error("Lost connection to the chat server.", { cause: err });
+  }
 
   if (!response.ok) {
     throw new Error(await readErrorMessage(response));
