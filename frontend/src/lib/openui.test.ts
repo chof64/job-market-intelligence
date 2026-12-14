@@ -165,6 +165,17 @@ describe("shouldHoldStreamingRender", () => {
       shouldHoldStreamingRender('root = Card([t])\nt = TextContent("Use Tabs( for views")'),
     ).toBe(false);
   });
+
+  test("ignores component names in an unclosed string while streaming", () => {
+    expect(shouldHoldStreamingRender('root = Card([t])\nt = TextContent("Use Tabs(')).toBe(
+      false,
+    );
+    expect(
+      shouldHoldStreamingRender(
+        'root = Card([t])\ntabs = Tabs([t1])\nt = TextContent("partial prose',
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("formatOpenUIActionPrompt", () => {

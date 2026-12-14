@@ -148,7 +148,10 @@ export function ChatMessageList({
               <div key={turn.id} className="flex flex-col items-start gap-3">
                 {hasStreamedText && (
                   <div className="w-full min-w-0 text-[15px] text-foreground">
-                    <StreamingAssistantView text={turn.streamText ?? ""} />
+                    <StreamingAssistantView
+                      key={turn.streamMsg ?? 0}
+                      text={turn.streamText ?? ""}
+                    />
                   </div>
                 )}
                 {statusLine && (

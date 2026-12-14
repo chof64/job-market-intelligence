@@ -35,6 +35,7 @@ const BARE_OPENUI_ROOT_RE = /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m;
 const STREAM_HOLD_COMPONENT_RE =
   /\b(Tabs|SectionBlock|Accordion|SnippetCardBlock|OverviewCardBlock|ContextCardBlock|Table|EntityList|Form|BarChart|HorizontalBarChart|LineChart|AreaChart|PieChart|SingleStackedBarChart)\s*\(/;
 const DOUBLE_QUOTED_STRING_RE = /"(?:[^"\\\n]|\\.)*"/g;
+const TRAILING_OPEN_QUOTE_RE = /"[^"\n]*$/;
 // Strict prefixes of `root = Card` / `root = Stack`: the stream is becoming
 // OpenUI but the Renderer has nothing to parse yet.
 const OPENUI_PENDING_PREFIX_RE = /^r(o(o(t(\s*(=(\s*[A-Za-z]*)?)?)?)?)?)?$/;
@@ -111,7 +112,12 @@ export function isStreamViewEmpty(raw: string): boolean {
  */
 export function shouldHoldStreamingRender(code: string): boolean {
   // Strip complete string literals so prose mentioning e.g. "Tabs(" never holds.
-  return STREAM_HOLD_COMPONENT_RE.test(code.replace(DOUBLE_QUOTED_STRING_RE, '""'));
+  // Also strip a trailing unclosed quote: mid-stream the closing quote has not
+  // arrived yet, so without this the partial prose would hold by mistake.
+  const withoutStrings = code
+    .replace(DOUBLE_QUOTED_STRING_RE, '""')
+    .replace(TRAILING_OPEN_QUOTE_RE, '""');
+  return STREAM_HOLD_COMPONENT_RE.test(withoutStrings);
 }
 
 /** Validate that OpenUI code parses into a usable tree without unrecoverable syntax errors. */

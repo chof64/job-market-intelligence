@@ -109,7 +109,7 @@ function OpenUIBlockView({
 /** Max progressive re-render rate while streaming so components rebuild ~3x/sec, not per token. */
 const STREAM_RENDER_THROTTLE_MS = 300;
 
-function useThrottledValue(value: string, intervalMs: number): string {
+function useThrottledValue(value: string): string {
   const [throttled, setThrottled] = useState(value);
   const latestRef = useRef(value);
 
@@ -121,9 +121,9 @@ function useThrottledValue(value: string, intervalMs: number): string {
     const timer = setInterval(() => {
       const latest = latestRef.current;
       setThrottled((prev) => (prev === latest ? prev : latest));
-    }, intervalMs);
+    }, STREAM_RENDER_THROTTLE_MS);
     return () => clearInterval(timer);
-  }, [intervalMs]);
+  }, []);
 
   return throttled;
 }
@@ -148,9 +148,20 @@ export function StreamingAssistantView({ text }: { text: string }) {
   // Throttle progressive re-parses: components rebuild a few times per
   // second instead of on every token. The completed turn always renders the
   // final program, so nothing lags permanently.
-  const throttledText = useThrottledValue(text, STREAM_RENDER_THROTTLE_MS);
+  const throttledText = useThrottledValue(text);
   const openuiCode = useMemo(() => extractStreamableOpenUI(throttledText), [throttledText]);
   const markdown = useMemo(() => stripNextPromptsFence(throttledText).trim(), [throttledText]);
+
+  // Freeze the last stable partial render so holding structural components
+  // never flips already-shown content away mid-stream.
+  const [frozenCode, setFrozenCode] = useState<string | null>(null);
+  const [prevCode, setPrevCode] = useState(openuiCode);
+  if (openuiCode !== prevCode) {
+    setPrevCode(openuiCode);
+    if (openuiCode !== null && openuiCode.trim() !== "" && !shouldHoldStreamingRender(openuiCode)) {
+      setFrozenCode(openuiCode);
+    }
+  }
 
   // OpenUI output streams as raw program code: feed the partial program to
   // the Renderer (built for progressive parsing) instead of the validity
@@ -161,9 +172,23 @@ export function StreamingAssistantView({ text }: { text: string }) {
     }
     // Tabs, grids, and tables reshape on every partial parse (unresolved
     // references are dropped), so hold them as a skeleton until the turn
-    // completes instead of showing the dance.
+    // completes instead of showing the dance. The frozen frame is a static
+    // string, so it cannot dance.
     if (shouldHoldStreamingRender(openuiCode)) {
-      return <StreamingSkeleton />;
+      return (
+        <div className="w-full min-w-0 space-y-4">
+          {frozenCode !== null && (
+            <div className="w-full min-w-0">
+              <Renderer
+                library={openuiChatLibrary}
+                response={normalizeOpenUICode(frozenCode)}
+                isStreaming
+              />
+            </div>
+          )}
+          <StreamingSkeleton />
+        </div>
+      );
     }
     return (
       <div className="w-full min-w-0">
