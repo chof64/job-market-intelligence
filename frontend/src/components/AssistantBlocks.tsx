@@ -153,8 +153,14 @@ export function StreamingAssistantView({ text }: { text: string }) {
   const markdown = useMemo(() => stripNextPromptsFence(throttledText).trim(), [throttledText]);
 
   // Freeze the last stable partial render so holding structural components
-  // never flips already-shown content away mid-stream.
-  const [frozenCode, setFrozenCode] = useState<string | null>(null);
+  // never flips already-shown content away mid-stream. Seed from the mount
+  // frame: without this the first shown layout is never saved, so the first
+  // hold would still flash it away.
+  const [frozenCode, setFrozenCode] = useState<string | null>(() =>
+    openuiCode !== null && openuiCode.trim() !== "" && !shouldHoldStreamingRender(openuiCode)
+      ? openuiCode
+      : null,
+  );
   const [prevCode, setPrevCode] = useState(openuiCode);
   if (openuiCode !== prevCode) {
     setPrevCode(openuiCode);
