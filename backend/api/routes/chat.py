@@ -25,7 +25,9 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 # message, traceback) stay in server logs, where the future logging service
 # can collect them. Never put str(exc) in a response.
 PUBLIC_SERVICE_UNAVAILABLE = "Chat service is temporarily unavailable. Please try again later."
-PUBLIC_TIMEOUT = "The request took too long to complete. Please try again or simplify your question."
+PUBLIC_TIMEOUT = (
+    "The request took too long to complete. Please try again or simplify your question."
+)
 PUBLIC_UPSTREAM_ERROR = "Something went wrong while processing your request. Please try again."
 
 
@@ -55,7 +57,9 @@ async def _wait_for_disconnect(request: Request) -> None:
 
 def _error_frame(status: int, code: str, detail: str) -> str:
     """Format a terminal SSE error event with a generic public message."""
-    return f"event: error\ndata: {json.dumps({'status': status, 'code': code, 'detail': detail})}\n\n"
+    return (
+        f"event: error\ndata: {json.dumps({'status': status, 'code': code, 'detail': detail})}\n\n"
+    )
 
 
 @router.post("", response_model=ChatResponse)
