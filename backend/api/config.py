@@ -8,6 +8,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # typos of known settings fail fast instead of being silently ignored.
 _TYPO_PREFIXES = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_")
 
+# Default TinyFish API hosts. Single copy: field defaults, resolved_*
+# fallbacks, and providers/tinyfish.py all use these.
+DEFAULT_TINYFISH_SEARCH_BASE_URL = "https://api.search.tinyfish.ai"
+DEFAULT_TINYFISH_FETCH_BASE_URL = "https://api.fetch.tinyfish.ai"
+
 
 def _strip_typo_prefix(key: str) -> str:
     """Return key without its app prefix, for typo similarity comparison."""
@@ -57,8 +62,8 @@ class Settings(BaseSettings):
     # TinyFish web search (TinySearch) and page fetch (TinyFetch) tools.
     # Empty API key means unconfigured: the web tools are not registered.
     tinyfish_api_key: str = ""
-    tinyfish_search_base_url: str = "https://api.search.tinyfish.ai"
-    tinyfish_fetch_base_url: str = "https://api.fetch.tinyfish.ai"
+    tinyfish_search_base_url: str = DEFAULT_TINYFISH_SEARCH_BASE_URL
+    tinyfish_fetch_base_url: str = DEFAULT_TINYFISH_FETCH_BASE_URL
     # Client-side timeout for one TinySearch/TinyFetch HTTP call. Fetch
     # tolerates slow pages (110s per-URL backend budget, 120s CDN ceiling),
     # so this stays generous; per-URL impatience comes from
@@ -160,9 +165,9 @@ class Settings(BaseSettings):
     @property
     def resolved_tinyfish_search_base_url(self) -> str:
         """Return the effective TinySearch base URL."""
-        return self.tinyfish_search_base_url.strip() or "https://api.search.tinyfish.ai"
+        return self.tinyfish_search_base_url.strip() or DEFAULT_TINYFISH_SEARCH_BASE_URL
 
     @property
     def resolved_tinyfish_fetch_base_url(self) -> str:
         """Return the effective TinyFetch base URL."""
-        return self.tinyfish_fetch_base_url.strip() or "https://api.fetch.tinyfish.ai"
+        return self.tinyfish_fetch_base_url.strip() or DEFAULT_TINYFISH_FETCH_BASE_URL

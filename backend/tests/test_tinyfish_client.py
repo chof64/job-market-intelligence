@@ -244,6 +244,53 @@ def test_network_error_retries_then_raises() -> None:
     assert len(calls) == 2
 
 
+def test_timeout_does_not_retry() -> None:
+    calls: list = []
+
+    def handler(request: httpx2.Request, _calls=calls) -> httpx2.Response:
+        _calls.append(request)
+        raise httpx2.ReadTimeout("timed out", request=request)
+
+    with pytest.raises(TinyFishError, match="timed out after 150s"):
+        asyncio.run(_client(handler).search("go"))
+    assert len(calls) == 1
+
+
+def test_redirect_loop_and_bad_protocol_do_not_retry() -> None:
+    for error in (
+        httpx2.TooManyRedirects("loops"),
+        httpx2.UnsupportedProtocol("gopher://x.test"),
+    ):
+        calls: list = []
+
+        def handler(request: httpx2.Request, _calls=calls, _error=error) -> httpx2.Response:
+            _calls.append(request)
+            raise _error
+
+        with pytest.raises(TinyFishError, match="request failed"):
+            asyncio.run(_client(handler).search("go"))
+        assert len(calls) == 1
+
+
+def test_invalid_url_raises_tinyfish_error_without_retry() -> None:
+    calls: list = []
+
+    def handler(request: httpx2.Request, _calls=calls) -> httpx2.Response:
+        _calls.append(request)
+        raise httpx2.InvalidURL("not a url")
+
+    with pytest.raises(TinyFishError, match="Invalid TinyFish URL"):
+        asyncio.run(_client(handler).search("go"))
+    assert len(calls) == 1
+
+
+def test_bad_base_url_raises_tinyfish_error() -> None:
+    client = _client(lambda request: httpx2.Response(200, json=SEARCH_BODY))
+    client.search_base_url = "::bad-url"
+    with pytest.raises(TinyFishError, match="Invalid TinyFish URL"):
+        asyncio.run(client.search("go"))
+
+
 def test_client_error_surfaces_status_and_code() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(400, json={"error": {"code": "BAD", "message": "bad query"}})

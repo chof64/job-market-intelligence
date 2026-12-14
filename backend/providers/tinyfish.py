@@ -9,12 +9,13 @@ from typing import Any, Literal
 
 import httpx2
 
-from api.config import Settings
+from api.config import (
+    DEFAULT_TINYFISH_FETCH_BASE_URL,
+    DEFAULT_TINYFISH_SEARCH_BASE_URL,
+    Settings,
+)
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_SEARCH_BASE_URL = "https://api.search.tinyfish.ai"
-DEFAULT_FETCH_BASE_URL = "https://api.fetch.tinyfish.ai"
 
 MAX_RETRIES = 2
 RETRY_BACKOFF_SECONDS = (0.5, 1.0)
@@ -105,8 +106,8 @@ class TinyFishClient:
     """Async client for the TinySearch GET and TinyFetch POST endpoints."""
 
     api_key: str
-    search_base_url: str = DEFAULT_SEARCH_BASE_URL
-    fetch_base_url: str = DEFAULT_FETCH_BASE_URL
+    search_base_url: str = DEFAULT_TINYFISH_SEARCH_BASE_URL
+    fetch_base_url: str = DEFAULT_TINYFISH_FETCH_BASE_URL
     timeout_seconds: float = 150.0
     max_retries: int = MAX_RETRIES
     # Optional injected client for tests (uses MockTransport). When None, a
@@ -173,6 +174,16 @@ class TinyFishClient:
                 params=params,
                 json=payload,
             )
+        except httpx2.TimeoutException as exc:
+            # Already waited the full per-request budget; retrying would just
+            # stall the turn again instead of failing fast.
+            raise TinyFishError(
+                f"TinyFish request timed out after {self.timeout_seconds:g}s."
+            ) from exc
+        except httpx2.InvalidURL as exc:
+            raise TinyFishError(f"Invalid TinyFish URL or base URL: {exc}") from exc
+        except (httpx2.TooManyRedirects, httpx2.UnsupportedProtocol) as exc:
+            raise TinyFishError(f"TinyFish request failed: {exc}") from exc
         except httpx2.RequestError as exc:
             raise _RetryableError(f"TinyFish request failed: {exc}") from exc
         finally:
