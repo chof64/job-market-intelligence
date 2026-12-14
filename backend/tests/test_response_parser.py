@@ -58,7 +58,7 @@ def test_interleaved_markdown_openui_markdown_and_multiple_openui_blocks() -> No
         "Let me know if you want hourly conversions.\n\n"
         "```next_prompts\n"
         "- Convert $75/hour to annual salary\n"
-        "- What is the current UTC time?\n"
+        "- How do I compare two salary offers?\n"
         "```"
     )
 
@@ -83,18 +83,18 @@ def test_interleaved_markdown_openui_markdown_and_multiple_openui_blocks() -> No
     )
     assert parsed.next_prompts == [
         "Convert $75/hour to annual salary",
-        "What is the current UTC time?",
+        "How do I compare two salary offers?",
     ]
 
 
 def test_next_prompts_json_and_bullet_variants_stripped_from_blocks() -> None:
-    raw_json = 'All done.\n\n```next-prompts\n["Ask about tools", "Check UTC time"]\n```'
+    raw_json = 'All done.\n\n```next-prompts\n["Ask about tools", "Compare salary offers"]\n```'
     parsed_json = parse_assistant_response(raw_json)
     assert [b.model_dump() for b in parsed_json.blocks] == [
         {"type": "markdown", "content": "All done."}
     ]
     assert parsed_json.message == "All done."
-    assert parsed_json.next_prompts == ["Ask about tools", "Check UTC time"]
+    assert parsed_json.next_prompts == ["Ask about tools", "Compare salary offers"]
 
     raw_numbered = (
         'Summary here.\n\n```next_prompts\n1. "First option"\n2) Second option\n• Third option\n```'
@@ -163,7 +163,7 @@ def test_bare_card_openui_with_next_prompts_extracts_readable_message() -> None:
         'step = Steps([StepsItem("Check rate", "Confirm weekly hours")])\n\n'
         "```next_prompts\n"
         "- Compare 35 hours/week\n"
-        "- Check UTC time\n"
+        "- Compare salary offers\n"
         "```"
     )
     parsed = parse_assistant_response(raw)
@@ -177,7 +177,7 @@ def test_bare_card_openui_with_next_prompts_extracts_readable_message() -> None:
         'Line 1.\nLine 2 with "quotes".\n\n'
         "- **Check rate** — Confirm weekly hours"
     )
-    assert parsed.next_prompts == ["Compare 35 hours/week", "Check UTC time"]
+    assert parsed.next_prompts == ["Compare 35 hours/week", "Compare salary offers"]
 
 
 def test_bare_card_preceded_by_leading_prose_splits_blocks() -> None:

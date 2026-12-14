@@ -1,37 +1,14 @@
-"""Temporary local test tools for verifying LangGraph tool calling (v0.1).
+"""Deterministic compensation tools for the general workflow.
 
-These tools make zero database or external network calls and exist solely to verify
-provider tool-calling wiring end to end.
+Pure local calculations with no database or network calls.
 """
 
 import math
-from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Literal
 
 from langchain_core.tools import tool
 
 SalaryPeriod = Literal["hourly", "monthly", "annual"]
-
-
-@tool
-def get_agent_info() -> dict[str, Any]:
-    """Return static metadata about the Job Market Intelligence general agent."""
-    return {
-        "workflow": "general",
-        "scope": "jobs and the job market only",
-        "database_connected": False,
-        "status": "Job-scoped general assistant; job database is not connected yet.",
-    }
-
-
-@tool
-def get_current_utc_time() -> dict[str, str]:
-    """Return the current server UTC timestamp and day of the week."""
-    now = datetime.now(UTC)
-    return {
-        "utc_iso": now.isoformat(),
-        "day_of_week": now.strftime("%A"),
-    }
 
 
 @tool

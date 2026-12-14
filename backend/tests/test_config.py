@@ -11,8 +11,9 @@ from api.main import create_app
 
 @pytest.fixture(autouse=True)
 def _clean_prefixed_env(monkeypatch: MonkeyPatch) -> None:
-    """Strip ambient LLM_*/CORS_*/DATABASE_* vars so each test starts from defaults."""
-    for key in [k for k in os.environ if k.upper().startswith(("LLM_", "CORS_", "DATABASE_"))]:
+    """Strip ambient app env vars so each test starts from defaults."""
+    prefixes = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_")
+    for key in [k for k in os.environ if k.upper().startswith(prefixes)]:
         monkeypatch.delenv(key, raising=False)
 
 
@@ -125,3 +126,51 @@ def test_database_typo_rejected_with_hint(monkeypatch: MonkeyPatch) -> None:
 def test_foreign_database_prefixed_var_ignored(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE_FOO", "1")
     assert Settings().database_configured is False
+
+
+def test_tinyfish_defaults_to_unconfigured() -> None:
+    settings = Settings()
+    assert settings.tinyfish_api_key == ""
+    assert settings.tinyfish_configured is False
+    assert settings.tinyfish_timeout_seconds == 150.0
+    assert settings.tinyfish_per_url_timeout_ms == 30000
+    assert settings.tinyfish_max_results == 8
+    assert settings.tinyfish_max_urls == 5
+    assert settings.tinyfish_max_chars == 6000
+    assert settings.tinyfish_search_per_minute == 30
+    assert settings.tinyfish_fetch_urls_per_minute == 150
+    assert settings.resolved_tinyfish_search_base_url == "https://api.search.tinyfish.ai"
+    assert settings.resolved_tinyfish_fetch_base_url == "https://api.fetch.tinyfish.ai"
+
+
+def test_tinyfish_loads_from_env(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("TINYFISH_API_KEY", "[REDACTED]")
+    monkeypatch.setenv("TINYFISH_MAX_URLS", "3")
+    settings = Settings()
+    assert settings.tinyfish_configured is True
+    assert settings.tinyfish_max_urls == 3
+
+
+def test_blank_tinyfish_key_means_unconfigured(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("TINYFISH_API_KEY", "   ")
+    assert Settings().tinyfish_configured is False
+
+
+def test_tinyfish_bounds_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(tinyfish_max_urls=11)
+    with pytest.raises(ValidationError):
+        Settings(tinyfish_per_url_timeout_ms=0)
+    with pytest.raises(ValidationError):
+        Settings(tinyfish_timeout_seconds=0)
+
+
+def test_tinyfish_typo_rejected_with_hint(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("TINYFISH_API_KEI", "[REDACTED]")
+    with pytest.raises(ValidationError, match="did you mean TINYFISH_API_KEY"):
+        Settings()
+
+
+def test_foreign_tinyfish_prefixed_var_ignored(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("TINYFISH_FOO", "1")
+    assert Settings().tinyfish_configured is False

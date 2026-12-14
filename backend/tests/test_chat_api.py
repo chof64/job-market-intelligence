@@ -40,8 +40,8 @@ def test_chat_returns_200_and_maintains_thread_continuity(monkeypatch: MonkeyPat
                     content="",
                     tool_calls=[
                         {
-                            "name": "get_current_utc_time",
-                            "args": {},
+                            "name": "convert_salary_period",
+                            "args": {"amount": 65, "from_period": "hourly", "to_period": "annual"},
                             "id": "call_1",
                             "type": "tool_call",
                         }
@@ -49,10 +49,10 @@ def test_chat_returns_200_and_maintains_thread_continuity(monkeypatch: MonkeyPat
                 )
             return AIMessage(
                 content=(
-                    "Fetched live server UTC time.\n\n"
+                    "Converted $65/hour to $135,200/year.\n\n"
                     "```openui\n"
                     "root = Stack([hdr])\n"
-                    'hdr = InlineHeader("Server Time", "UTC")\n'
+                    'hdr = InlineHeader("Salary Conversion", "USD")\n'
                     "```\n\n"
                     "```next_prompts\n"
                     "- Ask about available tools\n"
@@ -67,20 +67,20 @@ def test_chat_returns_200_and_maintains_thread_continuity(monkeypatch: MonkeyPat
     app.state.llm_factory = lambda _settings: FakeChatModel(responder=responder)
     client = TestClient(app)
 
-    turn1 = client.post("/chat", json={"message": "What time is it?"})
+    turn1 = client.post("/chat", json={"message": "Convert $65/hour"})
     assert turn1.status_code == 200
     body1 = turn1.json()
     assert body1["workflow"] == "general"
     assert body1["status"] == "completed"
-    assert body1["message"] == "Fetched live server UTC time."
+    assert body1["message"] == "Converted $65/hour to $135,200/year."
     assert body1["blocks"] == [
-        {"type": "markdown", "content": "Fetched live server UTC time."},
+        {"type": "markdown", "content": "Converted $65/hour to $135,200/year."},
         {
             "type": "openui",
-            "content": 'root = Stack([hdr])\nhdr = InlineHeader("Server Time", "UTC")',
+            "content": 'root = Stack([hdr])\nhdr = InlineHeader("Salary Conversion", "USD")',
         },
     ]
-    assert body1["tools_used"] == ["get_current_utc_time"]
+    assert body1["tools_used"] == ["convert_salary_period"]
     assert body1["next_prompts"][:2] == [
         "Ask about available tools",
         "Convert $65/hour to annual salary",
@@ -94,9 +94,9 @@ def test_chat_returns_200_and_maintains_thread_continuity(monkeypatch: MonkeyPat
     assert turn2.status_code == 200
     body2 = turn2.json()
     assert body2["thread_id"] == body1["thread_id"]
-    assert body2["message"] == "Remembered turn 1: What time is it?"
+    assert body2["message"] == "Remembered turn 1: Convert $65/hour"
     assert body2["blocks"] == [
-        {"type": "markdown", "content": "Remembered turn 1: What time is it?"}
+        {"type": "markdown", "content": "Remembered turn 1: Convert $65/hour"}
     ]
     assert body2["tools_used"] == []
 
