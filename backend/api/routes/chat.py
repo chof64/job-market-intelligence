@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from api.config import Settings
 from providers.llm import LLMConfigurationError, LLMStreamTimeoutError
 from schemas.chat import ChatRequest, ChatResponse
+from tools import get_general_tools
 from workflows.general import build_general_graph
 from workflows.router import run_chat_stream, run_chat_turn
 
@@ -43,6 +44,7 @@ def _get_or_create_graph(request: Request) -> Any:
     llm = request.app.state.llm_factory(settings)
     graph = build_general_graph(
         llm,
+        tools=get_general_tools(settings),
         checkpointer=request.app.state.checkpointer,
         ttft_timeout_seconds=settings.llm_ttft_timeout_seconds,
         stream_idle_timeout_seconds=settings.llm_stream_idle_timeout_seconds,

@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Env prefixes owned by this app. Vars under these prefixes that look like
 # typos of known settings fail fast instead of being silently ignored.
-_TYPO_PREFIXES = ("LLM_", "CORS_", "DATABASE_")
+_TYPO_PREFIXES = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_")
 
 
 def _strip_typo_prefix(key: str) -> str:
@@ -53,6 +53,32 @@ class Settings(BaseSettings):
     database_url: str = ""
     database_pool_min_size: int = Field(default=1, ge=1)
     database_pool_max_size: int = Field(default=10, ge=1)
+
+    # TinyFish web search (TinySearch) and page fetch (TinyFetch) tools.
+    # Empty API key means unconfigured: the web tools are not registered.
+    tinyfish_api_key: str = ""
+    tinyfish_search_base_url: str = "https://api.search.tinyfish.ai"
+    tinyfish_fetch_base_url: str = "https://api.fetch.tinyfish.ai"
+    # Client-side timeout for one TinySearch/TinyFetch HTTP call. Fetch
+    # tolerates slow pages (110s per-URL backend budget, 120s CDN ceiling),
+    # so this stays generous; per-URL impatience comes from
+    # tinyfish_per_url_timeout_ms, which fails slow pages fast as per-URL
+    # "timeout" errors while the rest of the batch still returns.
+    tinyfish_timeout_seconds: float = Field(default=150.0, gt=0)
+    # Wall-clock budget per URL inside one fetch call, in milliseconds
+    # (API range 1..110000).
+    tinyfish_per_url_timeout_ms: int = Field(default=30000, ge=1, le=110000)
+    # Max search results handed to the model per web_search call.
+    tinyfish_max_results: int = Field(default=8, ge=1, le=50)
+    # Max URLs per fetch_pages call (API allows at most 10).
+    tinyfish_max_urls: int = Field(default=5, ge=1, le=10)
+    # Max characters of extracted page text per fetched URL.
+    tinyfish_max_chars: int = Field(default=6000, ge=500)
+    # Per-minute web-tool budgets (TinyFish Hobby limits). All turns share one
+    # process-wide budget per resource; exhausted calls fail fast with a
+    # structured error instead of burning API quota.
+    tinyfish_search_per_minute: int = Field(default=30, ge=1)
+    tinyfish_fetch_urls_per_minute: int = Field(default=150, ge=1)
 
     @field_validator("database_url")
     @classmethod
@@ -125,3 +151,18 @@ class Settings(BaseSettings):
     def resolved_database_url(self) -> str:
         """Return the effective Postgres connection string."""
         return self.database_url.strip()
+
+    @property
+    def tinyfish_configured(self) -> bool:
+        """Return whether a TinyFish API key is configured."""
+        return bool(self.tinyfish_api_key.strip())
+
+    @property
+    def resolved_tinyfish_search_base_url(self) -> str:
+        """Return the effective TinySearch base URL."""
+        return self.tinyfish_search_base_url.strip() or "https://api.search.tinyfish.ai"
+
+    @property
+    def resolved_tinyfish_fetch_base_url(self) -> str:
+        """Return the effective TinyFetch base URL."""
+        return self.tinyfish_fetch_base_url.strip() or "https://api.fetch.tinyfish.ai"
