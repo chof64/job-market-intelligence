@@ -12,6 +12,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg_pool import AsyncConnectionPool
 
 from api.config import Settings
+from db.jobs import ensure_jobs_schema
 from db.pool import check_connection, create_pool
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,7 @@ async def database_lifespan(settings: Settings) -> AsyncIterator[Database]:
     await pool.open()
     try:
         await check_connection(pool)
+        await ensure_jobs_schema(pool)
         async with AsyncPostgresSaver.from_conn_string(
             settings.resolved_database_url
         ) as checkpointer:

@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Env prefixes owned by this app. Vars under these prefixes that look like
 # typos of known settings fail fast instead of being silently ignored.
-_TYPO_PREFIXES = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_")
+_TYPO_PREFIXES = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_", "INGEST_")
 
 # Default TinyFish API hosts. Single copy: field defaults, resolved_*
 # fallbacks, and providers/tinyfish.py all use these.
@@ -84,6 +84,14 @@ class Settings(BaseSettings):
     # structured error instead of burning API quota.
     tinyfish_search_per_minute: int = Field(default=30, ge=1)
     tinyfish_fetch_urls_per_minute: int = Field(default=150, ge=1)
+
+    # Background job-board ingestion scheduler (only active when DATABASE_URL is set).
+    ingest_enabled: bool = True
+    ingest_interval_hours: float = Field(default=24.0, gt=0)
+    ingest_max_pages: int = Field(default=10, ge=1, le=200)
+    ingest_page_delay_seconds: float = Field(default=1.0, ge=0.0, le=60.0)
+    ingest_timeout_seconds: float = Field(default=30.0, gt=0)
+    ingest_max_retries: int = Field(default=2, ge=0, le=10)
 
     @field_validator("database_url")
     @classmethod

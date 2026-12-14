@@ -84,6 +84,10 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
         _ = pool
         events.append("check")
 
+    async def fake_schema(pool: Any) -> None:
+        _ = pool
+        events.append("jobs_schema")
+
     class FakeSaver:
         async def setup(self) -> None:
             events.append("setup")
@@ -100,6 +104,7 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
 
     monkeypatch.setattr(db.lifespan, "create_pool", FakePool)
     monkeypatch.setattr(db.lifespan, "check_connection", fake_check)
+    monkeypatch.setattr(db.lifespan, "ensure_jobs_schema", fake_schema)
     monkeypatch.setattr(db.lifespan, "AsyncPostgresSaver", FakeSaverType)
 
     settings = Settings(
@@ -117,7 +122,7 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
             assert handles.checkpointer is fake_saver
 
     asyncio.run(run())
-    assert events == ["open", "check", f"saver:{conninfo}", "setup", "close"]
+    assert events == ["open", "check", "jobs_schema", f"saver:{conninfo}", "setup", "close"]
 
 
 def test_app_lifespan_without_database_keeps_memory_checkpointer() -> None:

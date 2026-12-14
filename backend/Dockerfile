@@ -12,6 +12,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 
 COPY api ./api
+COPY data ./data
 COPY db ./db
 COPY providers ./providers
 COPY schemas ./schemas
