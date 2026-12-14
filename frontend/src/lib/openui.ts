@@ -91,6 +91,15 @@ export function extractStreamableOpenUI(raw: string): string | null {
   return null;
 }
 
+/** True when the streaming view renders nothing yet for this raw text. */
+export function isStreamViewEmpty(raw: string): boolean {
+  const openuiCode = extractStreamableOpenUI(raw);
+  if (openuiCode !== null) {
+    return openuiCode.trim() === "";
+  }
+  return stripNextPromptsFence(raw).trim() === "";
+}
+
 /** Validate that OpenUI code parses into a usable tree without unrecoverable syntax errors. */
 export function canRenderOpenUI(code: string): boolean {
   try {

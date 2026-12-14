@@ -5,6 +5,7 @@ import {
   canRenderOpenUI,
   extractStreamableOpenUI,
   formatOpenUIActionPrompt,
+  isStreamViewEmpty,
   normalizeOpenUICode,
   stripNextPromptsFence,
 } from "./openui";
@@ -123,6 +124,16 @@ describe("extractStreamableOpenUI", () => {
     expect(extractStreamableOpenUI("root =")).toBe("");
     expect(extractStreamableOpenUI("root = Car")).toBe("");
     expect(extractStreamableOpenUI("root = Card(")).toBe("root = Card(");
+  });
+
+  test("isStreamViewEmpty matches what the streaming view can show", () => {
+    expect(isStreamViewEmpty("")).toBe(true);
+    expect(isStreamViewEmpty("   ")).toBe(true);
+    expect(isStreamViewEmpty("root =")).toBe(true);
+    expect(isStreamViewEmpty("Intro\n\n```openui")).toBe(true);
+    expect(isStreamViewEmpty("Hello **there**")).toBe(false);
+    expect(isStreamViewEmpty("root = Card([t])")).toBe(false);
+    expect(isStreamViewEmpty("Intro\n\n```openui\nroot = Card([t])")).toBe(false);
   });
 });
 

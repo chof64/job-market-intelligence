@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Too
 from pydantic import TypeAdapter
 
 from schemas.chat import ChatResponse, ResponseBlock
+from workflows.general.nodes import extract_text_content
 
 _BLOCKS_ADAPTER = TypeAdapter(list[ResponseBlock])
 
@@ -77,21 +78,6 @@ async def run_chat_turn(
     return _build_chat_response(workflow, resolved_thread_id, result)
 
 
-def _chunk_text(content: str | list[Any]) -> str:
-    """Extract plain text from a streamed chunk payload (string or content blocks)."""
-    if isinstance(content, str):
-        return content
-    parts: list[str] = []
-    for block in content:
-        if isinstance(block, str):
-            parts.append(block)
-        elif isinstance(block, dict) and block.get("type") == "text":
-            text = block.get("text")
-            if isinstance(text, str):
-                parts.append(text)
-    return "".join(parts)
-
-
 def _tool_names_from_update(update: Any) -> list[str]:
     """Return unique tool names executed in a tools-node update, in order."""
     messages = update.get("messages", []) if isinstance(update, dict) else []
@@ -144,7 +130,7 @@ async def _stream_turn_events(
             if metadata.get("langgraph_node") != "agent":
                 continue
             if isinstance(chunk, AIMessageChunk):
-                text = _chunk_text(chunk.content)
+                text = extract_text_content(chunk.content)
                 if text:
                     saw_chunks_for_message = True
                     yield ("token", {"text": text, "msg": msg_index})
@@ -153,7 +139,7 @@ async def _stream_turn_events(
                 # non-streaming models). Tool-call messages never flush:
                 # their preamble must not pose as answer text.
                 if not chunk.tool_calls and not saw_chunks_for_message:
-                    text = _chunk_text(chunk.content)
+                    text = extract_text_content(chunk.content)
                     if text:
                         yield ("token", {"text": text, "msg": msg_index})
                 msg_index += 1

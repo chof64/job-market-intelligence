@@ -56,7 +56,7 @@ DEFAULT_NEXT_PROMPTS = [
 ]
 
 
-def _extract_text_content(content: str | list[Any]) -> str:
+def extract_text_content(content: str | list[Any]) -> str:
     """Normalize string or content-block list message bodies into plain text."""
     if isinstance(content, str):
         return content
@@ -153,7 +153,7 @@ def create_agent_node(
         )
         if isinstance(response, AIMessage) and response.tool_calls:
             fallback_text = (
-                _extract_text_content(response.content).strip()
+                extract_text_content(response.content).strip()
                 or "I reached the tool step limit while gathering details. Please try refining your question."
             )
             response = AIMessage(content=fallback_text)
@@ -181,7 +181,7 @@ def create_finalize_node() -> Callable[[GeneralState], Coroutine[Any, Any, dict[
                 # Use only the latest AI message. Never scan back past tool
                 # results: an older preamble ("Let me check...") must not pose
                 # as the answer when the final completion is empty.
-                assistant_reply = _extract_text_content(message.content).strip()
+                assistant_reply = extract_text_content(message.content).strip()
                 break
 
         tools_used = _extract_current_turn_tools(messages)

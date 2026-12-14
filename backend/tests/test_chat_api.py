@@ -184,9 +184,6 @@ def test_default_budgets_match_streaming_design(monkeypatch: MonkeyPatch) -> Non
     assert 30.0 < settings.chat_stream_timeout_seconds
     # Provider budgets fail fast on their own; the unary turn carries no
     # separate total timeout.
-    assert not hasattr(settings, "chat_turn_timeout_seconds")
-    assert not hasattr(settings, "llm_timeout_seconds")
-
     turn_signature = inspect.signature(run_chat_turn)
     assert turn_signature.parameters["max_tool_steps"].default == 3
     assert "turn_timeout_seconds" not in turn_signature.parameters

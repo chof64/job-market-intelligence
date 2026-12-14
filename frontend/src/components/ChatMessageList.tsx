@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import type { ChatResponse } from "@/api/chat";
 import { AssistantBlocks, StreamingAssistantView } from "@/components/AssistantBlocks";
 import { Button } from "@/components/ui/button";
+import { isStreamViewEmpty } from "@/lib/openui";
 
 export interface ChatTurn {
   id: string;
@@ -93,7 +94,10 @@ export function ChatMessageList({
           }
 
           if (turn.streaming) {
-            const hasStreamedText = (turn.streamText?.trim() ?? "") !== "";
+            // The view can lag the raw text (a bare `root =` prefix or an
+            // unopened fence renders nothing yet); keep the status line until
+            // something actually shows.
+            const hasStreamedText = !isStreamViewEmpty(turn.streamText ?? "");
             const statusLine = turn.status?.trim() || (!hasStreamedText ? "Generating…" : null);
             return (
               <div key={turn.id} className="flex flex-col items-start gap-3">

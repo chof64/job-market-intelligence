@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -366,6 +367,62 @@ def test_chat_stream_emits_tokens_before_provider_finishes() -> None:
     first_token_at = next(stamp for name, stamp in events if name == "token")
     complete_at = next(stamp for name, stamp in events if name == "complete")
     assert complete_at - first_token_at >= 0.3
+
+
+def test_chat_stream_builds_complete_from_checkpoint_when_finalize_missing() -> None:
+    class NoFinalizeGraph:
+        """Graph stub whose stream ends cleanly without a finalize update."""
+
+        async def astream(self, *args: Any, **kwargs: Any) -> Any:
+            _ = (args, kwargs)
+            yield ("updates", {"agent": {"messages": []}})
+            return
+
+        def get_state(self, *args: Any, **kwargs: Any) -> Any:
+            _ = (args, kwargs)
+            return SimpleNamespace(
+                values={
+                    "assistant_reply": "Recovered from checkpoint.",
+                    "blocks": [{"type": "markdown", "content": "Recovered from checkpoint."}],
+                    "next_prompts": ["Follow up"],
+                    "tools_used": ["get_current_utc_time"],
+                }
+            )
+
+    async def collect() -> list[tuple[str, Any]]:
+        return [event async for event in run_chat_stream(NoFinalizeGraph(), message="Hi")]
+
+    events = asyncio.run(collect())
+    assert events[0][0] == "started"
+    assert events[-1][0] == "complete"
+    body = events[-1][1]
+    assert body["message"] == "Recovered from checkpoint."
+    assert body["tools_used"] == ["get_current_utc_time"]
+    assert body["next_prompts"] == ["Follow up"]
+
+
+def test_chat_stream_completes_empty_when_checkpoint_unavailable() -> None:
+    class NoStateGraph:
+        """Graph stub with neither a finalize update nor readable state."""
+
+        async def astream(self, *args: Any, **kwargs: Any) -> Any:
+            _ = (args, kwargs)
+            yield ("updates", {"agent": {"messages": []}})
+            return
+
+        def get_state(self, *args: Any, **kwargs: Any) -> Any:
+            _ = (args, kwargs)
+            raise RuntimeError("checkpointer unreachable")
+
+    async def collect() -> list[tuple[str, Any]]:
+        return [event async for event in run_chat_stream(NoStateGraph(), message="Hi")]
+
+    events = asyncio.run(collect())
+    assert events[-1][0] == "complete"
+    body = events[-1][1]
+    assert body["status"] == "completed"
+    assert body["message"] == ""
+    assert body["blocks"] == []
 
 
 def test_chat_stream_maintains_thread_continuity(monkeypatch: MonkeyPatch) -> None:
