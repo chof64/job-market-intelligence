@@ -13,7 +13,7 @@ from api.main import create_app
 from api.routes.chat import chat_turn
 from providers.llm import get_chat_model
 from schemas.chat import ChatRequest
-from tests.conftest import FakeChatModel
+from tests.conftest import ChunkedFakeChatModel, FakeChatModel
 from workflows.router import run_chat_stream, run_chat_turn
 
 
@@ -166,15 +166,15 @@ class SlowGraph:
 
 def test_default_budgets_match_streaming_design(monkeypatch: MonkeyPatch) -> None:
     for var in (
-        "LLM_TIMEOUT_SECONDS",
-        "CHAT_TURN_TIMEOUT_SECONDS",
+        "LLM_TTFT_TIMEOUT_SECONDS",
+        "LLM_STREAM_IDLE_TIMEOUT_SECONDS",
         "CHAT_STREAM_TIMEOUT_SECONDS",
         "CHAT_STREAM_HEARTBEAT_SECONDS",
     ):
         monkeypatch.delenv(var, raising=False)
     settings = Settings()
-    assert settings.llm_timeout_seconds == 15.0
-    assert settings.chat_turn_timeout_seconds == 55.0
+    assert settings.llm_ttft_timeout_seconds == 30.0
+    assert settings.llm_stream_idle_timeout_seconds == 15.0
     assert settings.chat_stream_timeout_seconds == 300.0
     assert settings.chat_stream_heartbeat_seconds == 10.0
     # Heartbeats must arrive several times per frontend idle window (30s) so
@@ -182,10 +182,14 @@ def test_default_budgets_match_streaming_design(monkeypatch: MonkeyPatch) -> Non
     # only bounds truly stuck work.
     assert settings.chat_stream_heartbeat_seconds * 3 <= 30.0
     assert 30.0 < settings.chat_stream_timeout_seconds
+    # Provider budgets fail fast on their own; the unary turn carries no
+    # separate total timeout.
+    assert not hasattr(settings, "chat_turn_timeout_seconds")
+    assert not hasattr(settings, "llm_timeout_seconds")
 
     turn_signature = inspect.signature(run_chat_turn)
     assert turn_signature.parameters["max_tool_steps"].default == 3
-    assert turn_signature.parameters["turn_timeout_seconds"].default == 55.0
+    assert "turn_timeout_seconds" not in turn_signature.parameters
 
     stream_signature = inspect.signature(run_chat_stream)
     assert stream_signature.parameters["max_tool_steps"].default == 3
@@ -193,19 +197,24 @@ def test_default_budgets_match_streaming_design(monkeypatch: MonkeyPatch) -> Non
     assert stream_signature.parameters["heartbeat_seconds"].default == 10.0
 
 
-def test_chat_times_out_slow_turn_with_504(monkeypatch: MonkeyPatch) -> None:
+def test_chat_maps_slow_first_token_to_504(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_API_KEY", "[REDACTED]")
     app = create_app()
-    app.state.settings.chat_turn_timeout_seconds = 0.05
-    slow = SlowGraph()
-    app.state.general_graph = slow
+    app.state.settings.llm_ttft_timeout_seconds = 0.05
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
+        return AIMessage(content="Too slow to matter.")
+
+    app.state.llm_factory = lambda _settings: ChunkedFakeChatModel(
+        responder=responder, stream_delay_seconds=0.2
+    )
     client = TestClient(app)
 
     response = client.post("/chat", json={"message": "Hello"})
 
     assert response.status_code == 504
-    assert "timed out" in response.json()["detail"]
-    assert slow.cancelled
+    assert "first token" in response.json()["detail"]
 
 
 def test_chat_cancels_turn_when_client_disconnects(monkeypatch: MonkeyPatch) -> None:

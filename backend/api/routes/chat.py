@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from api.config import Settings
-from providers.llm import LLMConfigurationError
+from providers.llm import LLMConfigurationError, LLMStreamTimeoutError
 from schemas.chat import ChatRequest, ChatResponse
 from workflows.general import build_general_graph
 from workflows.router import run_chat_stream, run_chat_turn
@@ -41,7 +41,12 @@ def _get_or_create_graph(request: Request) -> Any:
 
     settings: Settings = request.app.state.settings
     llm = request.app.state.llm_factory(settings)
-    graph = build_general_graph(llm, checkpointer=request.app.state.checkpointer)
+    graph = build_general_graph(
+        llm,
+        checkpointer=request.app.state.checkpointer,
+        ttft_timeout_seconds=settings.llm_ttft_timeout_seconds,
+        stream_idle_timeout_seconds=settings.llm_stream_idle_timeout_seconds,
+    )
     request.app.state.general_graph = graph
     return graph
 
@@ -68,7 +73,6 @@ async def chat_turn(payload: ChatRequest, request: Request) -> ChatResponse:
                 graph,
                 message=payload.message,
                 thread_id=payload.thread_id,
-                turn_timeout_seconds=settings.chat_turn_timeout_seconds,
             )
         )
         watch_task = asyncio.ensure_future(_wait_for_disconnect(request))
@@ -98,15 +102,9 @@ async def chat_turn(payload: ChatRequest, request: Request) -> ChatResponse:
         raise
     except LLMConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except TimeoutError as exc:
-        logger.warning("Chat turn exceeded %.1fs budget", settings.chat_turn_timeout_seconds)
-        raise HTTPException(
-            status_code=504,
-            detail=(
-                f"Chat turn timed out after {settings.chat_turn_timeout_seconds:g}s. "
-                "Please try a simpler question or retry."
-            ),
-        ) from exc
+    except LLMStreamTimeoutError as exc:
+        logger.warning("Chat turn hit provider streaming budget: %s", exc)
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Chat turn failed for workflow=general")
         raise HTTPException(
@@ -149,6 +147,11 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
                     logger.debug("Chat stream cancelled after client disconnect")
                     return
                 yield f"event: {name}\ndata: {json.dumps(data)}\n\n"
+        except LLMStreamTimeoutError as exc:
+            # Before TimeoutError: provider slowness reports its own budget,
+            # not the stream safety cap.
+            logger.warning("Chat stream hit provider streaming budget: %s", exc)
+            yield _error_frame(504, str(exc))
         except TimeoutError:
             logger.warning(
                 "Chat stream exceeded %.1fs budget", settings.chat_stream_timeout_seconds

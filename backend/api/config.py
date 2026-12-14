@@ -33,12 +33,14 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
-    llm_timeout_seconds: float = Field(default=15.0, gt=0)
+    # Max time from one provider call's start to its first streamed token.
+    # Covers connection plus server thinking; slow or cold models fail fast
+    # with a clear error instead of hanging the turn.
+    llm_ttft_timeout_seconds: float = Field(default=30.0, gt=0)
+    # Max gap between streamed tokens within one provider call. Steady
+    # streams of any length stay alive; only true stalls abort.
+    llm_stream_idle_timeout_seconds: float = Field(default=15.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0)
-    # Total budget for one unary (non-streaming) chat turn, including every LLM
-    # call and tool step. The frontend uses /chat/stream instead, so this only
-    # bounds legacy unary callers.
-    chat_turn_timeout_seconds: float = Field(default=55.0, gt=0)
     # Generous safety cap for one streamed chat turn. Heartbeats keep
     # slow-but-alive turns going; this only aborts truly stuck work.
     chat_stream_timeout_seconds: float = Field(default=300.0, gt=0)

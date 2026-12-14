@@ -4,17 +4,15 @@ from collections.abc import Callable, Coroutine, Sequence
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import (
-    AIMessage,
-    AIMessageChunk,
-    AnyMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
-)
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.prebuilt import ToolNode
 
+from providers.llm import (
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_TTFT_TIMEOUT_SECONDS,
+    astream_assistant_message,
+)
 from workflows.general.openui_prompt import OPENUI_SYSTEM_GUIDANCE
 from workflows.general.parser import FALLBACK_REPLY, parse_assistant_response
 from workflows.general.state import GeneralState
@@ -111,34 +109,14 @@ def _normalize_next_prompts(candidates: Sequence[str]) -> list[str]:
     return normalized
 
 
-async def _astream_model(llm: BaseChatModel, messages: list[AnyMessage]) -> AIMessage:
-    """Stream one model call and accumulate the chunks into a single AIMessage.
-
-    Chunked providers yield AIMessageChunk pieces that merge via `+` (LangGraph
-    forwards each piece to messages-mode subscribers as tokens); non-streaming
-    models yield the full AIMessage at once. Either way the returned message
-    preserves content and tool calls exactly like `ainvoke`.
-    """
-    accumulated: AIMessageChunk | None = None
-    async for chunk in llm.astream(messages):
-        if isinstance(chunk, AIMessageChunk):
-            accumulated = chunk if accumulated is None else accumulated + chunk
-        elif isinstance(chunk, AIMessage):
-            return chunk
-    if accumulated is None:
-        return AIMessage(content="")
-    return AIMessage(
-        content=accumulated.content,
-        tool_calls=list(accumulated.tool_calls or []),
-        invalid_tool_calls=list(accumulated.invalid_tool_calls or []),
-    )
-
-
 def create_agent_node(
     llm: BaseChatModel,
     tools: Sequence[BaseTool],
+    *,
+    ttft_timeout_seconds: float | None = DEFAULT_TTFT_TIMEOUT_SECONDS,
+    stream_idle_timeout_seconds: float | None = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
 ) -> Callable[[GeneralState], Coroutine[Any, Any, dict[str, Any]]]:
-    """Build the agent node that invokes the model with bounded tool access."""
+    """Build the agent node that streams the model with bounded tool access."""
     tool_list = list(tools)
     llm_with_tools = llm.bind_tools(tool_list) if tool_list else llm
 
@@ -149,7 +127,12 @@ def create_agent_node(
         prompt_messages: list[AnyMessage] = [SystemMessage(content=SYSTEM_PROMPT), *history]
 
         if tool_list and step_count < max_steps:
-            response = await _astream_model(llm_with_tools, prompt_messages)
+            response = await astream_assistant_message(
+                llm_with_tools,
+                prompt_messages,
+                ttft_timeout_seconds=ttft_timeout_seconds,
+                idle_timeout_seconds=stream_idle_timeout_seconds,
+            )
             if isinstance(response, AIMessage) and response.tool_calls:
                 return {
                     "messages": [response],
@@ -162,7 +145,12 @@ def create_agent_node(
         if tool_list and step_count >= max_steps:
             prompt_messages.append(SystemMessage(content=TOOL_LIMIT_GUIDANCE))
 
-        response = await _astream_model(llm, prompt_messages)
+        response = await astream_assistant_message(
+            llm,
+            prompt_messages,
+            ttft_timeout_seconds=ttft_timeout_seconds,
+            idle_timeout_seconds=stream_idle_timeout_seconds,
+        )
         if isinstance(response, AIMessage) and response.tool_calls:
             fallback_text = (
                 _extract_text_content(response.content).strip()

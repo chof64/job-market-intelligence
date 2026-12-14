@@ -59,21 +59,19 @@ async def run_chat_turn(
     message: str,
     thread_id: str | None = None,
     max_tool_steps: int = 3,
-    turn_timeout_seconds: float | None = 55.0,
 ) -> ChatResponse:
-    """Invoke the routed workflow for one user turn and return a validated response."""
+    """Invoke the routed workflow for one user turn and return a validated response.
+
+    Worst case is (max_tool_steps + 1) LLM calls, each bounded by the
+    provider's own time-to-first-token and idle budgets, so no turn-level
+    timeout is needed here.
+    """
     workflow = route_intent(message)
     resolved_thread_id = thread_id or str(uuid4())
 
-    # Worst case is (max_tool_steps + 1) LLM calls; the turn timeout hard-caps
-    # the total so the server never keeps spending past the client's deadline.
-    # A None timeout disables the cap (for tests and offline tooling).
-    result = await asyncio.wait_for(
-        graph.ainvoke(
-            _initial_state(message, resolved_thread_id, max_tool_steps),
-            config={"configurable": {"thread_id": resolved_thread_id}},
-        ),
-        timeout=turn_timeout_seconds,
+    result = await graph.ainvoke(
+        _initial_state(message, resolved_thread_id, max_tool_steps),
+        config={"configurable": {"thread_id": resolved_thread_id}},
     )
 
     return _build_chat_response(workflow, resolved_thread_id, result)

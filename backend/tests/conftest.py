@@ -1,4 +1,5 @@
 import json
+import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -39,6 +40,8 @@ class FakeChatModel(BaseChatModel):
 class ChunkedFakeChatModel(FakeChatModel):
     """Fake model that streams text-only replies word by word like a real provider."""
 
+    stream_delay_seconds: float = 0.0
+
     @property
     def _llm_type(self) -> str:
         return "chunked-fake-chat-model"
@@ -60,6 +63,8 @@ class ChunkedFakeChatModel(FakeChatModel):
         content = reply.content if isinstance(reply.content, str) else ""
         words = content.split(" ") if content else []
         for index, word in enumerate(words):
+            if self.stream_delay_seconds > 0:
+                time.sleep(self.stream_delay_seconds)
             piece = word if index == len(words) - 1 else f"{word} "
             if run_manager is not None:
                 run_manager.on_llm_new_token(piece)

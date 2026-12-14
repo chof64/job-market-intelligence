@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -8,6 +9,8 @@ from pytest import MonkeyPatch
 
 from api.main import create_app
 from tests.conftest import ChunkedFakeChatModel, FakeChatModel
+from workflows.general import build_general_graph
+from workflows.router import run_chat_stream
 
 
 def parse_sse_frames(body: str) -> list[tuple[str, Any]]:
@@ -317,6 +320,52 @@ def test_chat_stream_skips_tool_call_preamble_for_non_streaming_model(
     tokens = [data for name, data in frames if name == "token"]
     assert tokens == [{"text": "Fetched live server UTC time.", "msg": 1}]
     assert frames[-1][1]["message"] == "Fetched live server UTC time."
+
+
+def test_chat_stream_maps_slow_first_token_to_error_event(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    app = create_app()
+    app.state.settings.llm_ttft_timeout_seconds = 0.05
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
+        return AIMessage(content="Too slow to matter.")
+
+    app.state.llm_factory = lambda _settings: ChunkedFakeChatModel(
+        responder=responder, stream_delay_seconds=0.2
+    )
+    client = TestClient(app)
+
+    response = client.post("/chat/stream", json={"message": "Hello"})
+
+    assert response.status_code == 200
+    frames = parse_sse_frames(response.text)
+    assert frames[0][0] == "started"
+    assert frames[-1][0] == "error"
+    assert frames[-1][1]["status"] == 504
+    assert "first token" in frames[-1][1]["detail"]
+
+
+def test_chat_stream_emits_tokens_before_provider_finishes() -> None:
+    """Tokens reach the client while the provider is still streaming (no full buffering)."""
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
+        return AIMessage(content="one two three four five six")
+
+    llm = ChunkedFakeChatModel(responder=responder, stream_delay_seconds=0.1)
+    graph = build_general_graph(llm)
+
+    async def collect() -> list[tuple[str, float]]:
+        events: list[tuple[str, float]] = []
+        async for name, _data in run_chat_stream(graph, message="Hi"):
+            events.append((name, time.monotonic()))
+        return events
+
+    events = asyncio.run(collect())
+    first_token_at = next(stamp for name, stamp in events if name == "token")
+    complete_at = next(stamp for name, stamp in events if name == "complete")
+    assert complete_at - first_token_at >= 0.3
 
 
 def test_chat_stream_maintains_thread_continuity(monkeypatch: MonkeyPatch) -> None:
