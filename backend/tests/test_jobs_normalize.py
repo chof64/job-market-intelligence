@@ -1,6 +1,9 @@
-"""Unit tests for deterministic job normalization and cross-source merging."""
+"""Unit tests for deterministic job normalization helpers."""
 
-from datetime import UTC, datetime
+from datetime import UTC
+
+import pytest
+from pydantic import ValidationError
 
 from data.normalize import (
     compute_posting_fingerprint,
@@ -10,8 +13,7 @@ from data.normalize import (
     normalize_work_mode,
     parse_unix_timestamp,
 )
-from db.jobs import deduplicate_batch, merge_postings
-from schemas.jobs import NormalizedJobPosting, SourceRef
+from schemas.jobs import NormalizedJobPosting
 
 
 def test_html_to_text_strips_tags_scripts_and_normalizes_whitespace() -> None:
@@ -63,10 +65,37 @@ def test_fingerprint_separates_distinct_blank_location_postings() -> None:
     assert fp_a != fp_b
 
 
+def test_fingerprint_distinguishes_cpp_csharp_fsharp_and_c_titles() -> None:
+    fp_cpp = compute_posting_fingerprint(
+        company_name="Acme",
+        title="C++ Developer",
+        location="London",
+    )
+    fp_csharp = compute_posting_fingerprint(
+        company_name="Acme",
+        title="C# Developer",
+        location="London",
+    )
+    fp_c = compute_posting_fingerprint(
+        company_name="Acme",
+        title="C Developer",
+        location="London",
+    )
+    fp_fsharp = compute_posting_fingerprint(
+        company_name="Acme",
+        title="F# Developer",
+        location="London",
+    )
+    assert len({fp_cpp, fp_csharp, fp_c, fp_fsharp}) == 4
+
+
 def test_normalize_work_mode() -> None:
     assert normalize_work_mode(remote=True) == "remote"
+    assert normalize_work_mode(remote=True, labels=["Hybrid"]) == "hybrid"
     assert normalize_work_mode(remote=False, hybrid=True) == "hybrid"
     assert normalize_work_mode(remote=False, labels=["Hybrid work"]) == "hybrid"
+    assert normalize_work_mode(remote=False, labels=["Non-Remote"]) == "onsite"
+    assert normalize_work_mode(labels=["Not remote"]) == "onsite"
     assert normalize_work_mode(remote=False) == "onsite"
     assert normalize_work_mode() == "unknown"
 
@@ -92,6 +121,10 @@ def test_normalize_seniority_labels_and_title_fallback() -> None:
     assert normalize_seniority(["Entry"]) == "entry"
     assert normalize_seniority(["Senior executive"]) == "executive"
     assert normalize_seniority([], title="Staff Backend Engineer") == "lead"
+    assert normalize_seniority([], title="Staff Software Engineer") == "lead"
+    assert normalize_seniority([], title="Staff Nurse") == "unknown"
+    assert normalize_seniority([], title="Kitchen Staff") == "unknown"
+    assert normalize_seniority([], title="Warehouse Staff") == "unknown"
     assert normalize_seniority([], title="Junior Data Analyst") == "entry"
     assert normalize_seniority([], title="Backend Engineer") == "unknown"
 
@@ -107,97 +140,59 @@ def test_parse_unix_timestamp_handles_seconds_and_milliseconds() -> None:
     assert parse_unix_timestamp(True) is None
 
 
-def test_cross_source_merge_and_deduplicate_batch() -> None:
+def test_normalized_posting_trims_country_code_and_currency() -> None:
     fp = compute_posting_fingerprint(
         company_name="Alan",
         title="Senior Backend Engineer",
         location="London",
     )
-    earlier = datetime(2026, 12, 10, 10, 0, tzinfo=UTC)
-    later = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
-
-    from_arbeitnow = NormalizedJobPosting(
+    padded = NormalizedJobPosting(
         source="arbeitnow",
         source_key="arbeitnow_uk",
         external_id="senior-backend-123",
         fingerprint=fp,
         title="Senior Backend Engineer",
         company_name="Alan",
-        description_text="Short summary.",
         url="https://www.arbeitnow.co.uk/jobs/companies/alan/senior-backend-123",
-        location="London",
-        country_code="GB",
-        work_mode="unknown",
-        employment_type="unknown",
-        seniority="senior",
-        tags=["Backend"],
-        posted_at=later,
-        source_refs={
-            "arbeitnow_uk": SourceRef(
-                source="arbeitnow",
-                source_key="arbeitnow_uk",
-                external_id="senior-backend-123",
-                url="https://www.arbeitnow.co.uk/jobs/companies/alan/senior-backend-123",
-                attribution_url="https://www.arbeitnow.co.uk",
-            )
-        },
+        country_code=" gb ",
+        salary_currency=" gbp ",
     )
-    from_ashby = NormalizedJobPosting(
-        source="ashby",
-        source_key="ashby:alan",
-        external_id="bb499737",
+    assert padded.country_code == "GB"
+    assert padded.salary_currency == "GBP"
+
+    blank = NormalizedJobPosting(
+        source="arbeitnow",
+        source_key="arbeitnow_uk",
+        external_id="senior-backend-124",
         fingerprint=fp,
         title="Senior Backend Engineer",
         company_name="Alan",
-        description_text="Detailed role description with responsibilities and benefits.",
-        url="https://jobs.ashbyhq.com/alan/bb499737",
-        apply_url="https://jobs.ashbyhq.com/alan/bb499737/application",
-        location="London",
-        city="London",
-        country_code="GB",
-        work_mode="hybrid",
-        employment_type="full_time",
-        seniority="unknown",
-        department="Engineering",
-        tags=["Engineering"],
-        salary_min=95000.0,
-        salary_max=115000.0,
-        salary_currency="GBP",
-        salary_period="annual",
-        posted_at=earlier,
+        url="https://www.arbeitnow.co.uk/jobs/companies/alan/senior-backend-124",
+        country_code="   ",
+        salary_currency="    ",
     )
+    assert blank.country_code is None
+    assert blank.salary_currency is None
 
-    merged = merge_postings(from_arbeitnow, from_ashby)
-    assert merged.description_text == from_ashby.description_text
-    assert merged.apply_url == from_ashby.apply_url
-    assert merged.city == "London"
-    assert merged.department == "Engineering"
-    assert merged.work_mode == "hybrid"
-    assert merged.employment_type == "full_time"
-    assert merged.seniority == "senior"
-    assert merged.tags == ["Backend", "Engineering"]
-    assert merged.salary_min == 95000.0
-    assert merged.salary_max == 115000.0
-    assert merged.salary_currency == "GBP"
-    assert merged.salary_period == "annual"
-    assert merged.posted_at == earlier
-    assert set(merged.source_refs.keys()) == {"arbeitnow_uk", "ashby:alan"}
-
-    # Subsequent conflicting currency does not corrupt the existing coherent salary tuple.
-    conflicting_salary = from_ashby.model_copy(
-        update={
-            "source_key": "greenhouse:alan",
-            "salary_min": 120000.0,
-            "salary_max": None,
-            "salary_currency": "USD",
-            "salary_period": "annual",
-        }
-    )
-    merged_again = merge_postings(merged, conflicting_salary)
-    assert merged_again.salary_min == 95000.0
-    assert merged_again.salary_max == 115000.0
-    assert merged_again.salary_currency == "GBP"
-
-    deduped = deduplicate_batch([from_arbeitnow, from_ashby])
-    assert len(deduped) == 1
-    assert set(deduped[0].source_refs.keys()) == {"arbeitnow_uk", "ashby:alan"}
+    with pytest.raises(ValidationError):
+        NormalizedJobPosting(
+            source="arbeitnow",
+            source_key="arbeitnow_uk",
+            external_id="senior-backend-125",
+            fingerprint=fp,
+            title="Senior Backend Engineer",
+            company_name="Alan",
+            url="https://www.arbeitnow.co.uk/jobs/companies/alan/senior-backend-125",
+            country_code="GBR",
+        )
+    with pytest.raises(ValidationError):
+        NormalizedJobPosting(
+            source="arbeitnow",
+            source_key="arbeitnow_uk",
+            external_id="senior-backend-126",
+            fingerprint=fp,
+            title="Senior Backend Engineer",
+            company_name="Alan",
+            url="https://www.arbeitnow.co.uk/jobs/companies/alan/senior-backend-126",
+            salary_currency="US",
+        )

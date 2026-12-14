@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Callable, Sequence
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 
 from psycopg_pool import AsyncConnectionPool
@@ -87,35 +88,42 @@ async def ingest_source(
             next_run_at=now_fn() + timedelta(seconds=min(failure_retry_seconds, interval_seconds)),
         )
 
-    # Read watermark and failure count after acquiring the lease so overlapping
-    # rollout workers cannot act on pre-lock state.
-    schedule = await get_ingestion_schedule(pool, desc.source_key)
-    previous_watermark = schedule.newest_posted_at if schedule is not None else None
-    previous_failures = schedule.consecutive_failures if schedule is not None else 0
-    since: datetime | None = None
-    if incremental and desc.supports_incremental and previous_watermark is not None:
-        since = _ensure_utc(previous_watermark) - timedelta(seconds=overlap_seconds)
-
-    options = FetchOptions(
-        max_pages=max_pages,
-        since=since,
-        page_delay_seconds=page_delay_seconds,
-    )
-
     pages_fetched = 0
     jobs_fetched = 0
     jobs_upserted = 0
-    newest_posted_at = previous_watermark
+    newest_posted_at: datetime | None = None
+    previous_failures = 0
 
     try:
+        # Read watermark and failure count after acquiring the lease so overlapping
+        # rollout workers cannot act on pre-lock state.
+        schedule = await get_ingestion_schedule(pool, desc.source_key)
+        previous_watermark = (
+            _ensure_utc(schedule.newest_posted_at)
+            if schedule is not None and schedule.newest_posted_at is not None
+            else None
+        )
+        previous_failures = schedule.consecutive_failures if schedule is not None else 0
+        newest_posted_at = previous_watermark
+        since: datetime | None = None
+        if incremental and desc.supports_incremental and previous_watermark is not None:
+            since = previous_watermark - timedelta(seconds=overlap_seconds)
+
+        options = FetchOptions(
+            max_pages=max_pages,
+            since=since,
+            page_delay_seconds=page_delay_seconds,
+        )
+
         async for batch in adapter.iter_batches(options):
             pages_fetched += 1
             jobs_fetched += len(batch)
+            watermark_cap = _ensure_utc(now_fn())
             for posting in batch:
-                if posting.posted_at is not None and (
-                    newest_posted_at is None or posting.posted_at > newest_posted_at
-                ):
-                    newest_posted_at = posting.posted_at
+                if posting.posted_at is not None:
+                    candidate = min(_ensure_utc(posting.posted_at), watermark_cap)
+                    if newest_posted_at is None or candidate > newest_posted_at:
+                        newest_posted_at = candidate
             jobs_upserted += await upsert_job_postings(pool, batch)
 
         next_run_at = now_fn() + timedelta(seconds=interval_seconds)
@@ -332,26 +340,18 @@ class JobIngestionScheduler:
         logger.info("Job ingestion scheduler stopped")
 
     async def _run_cycle(self) -> tuple[list[IngestionRunResult], float]:
-        if self._http_client is not None:
-            async with self._http_client:
-                return await ingest_due_sources(
-                    self._pool,
-                    self._adapters,
-                    interval_seconds=self._interval_seconds,
-                    max_pages=self._max_pages,
-                    page_delay_seconds=self._page_delay_seconds,
-                    failure_retry_seconds=self._failure_retry_seconds,
-                    now_fn=self._now_fn,
-                )
-        return await ingest_due_sources(
-            self._pool,
-            self._adapters,
-            interval_seconds=self._interval_seconds,
-            max_pages=self._max_pages,
-            page_delay_seconds=self._page_delay_seconds,
-            failure_retry_seconds=self._failure_retry_seconds,
-            now_fn=self._now_fn,
-        )
+        async with AsyncExitStack() as stack:
+            if self._http_client is not None:
+                await stack.enter_async_context(self._http_client)
+            return await ingest_due_sources(
+                self._pool,
+                self._adapters,
+                interval_seconds=self._interval_seconds,
+                max_pages=self._max_pages,
+                page_delay_seconds=self._page_delay_seconds,
+                failure_retry_seconds=self._failure_retry_seconds,
+                now_fn=self._now_fn,
+            )
 
     async def _loop(self) -> None:
         while not self._stop_event.is_set():

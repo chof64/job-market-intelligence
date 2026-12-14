@@ -5,6 +5,7 @@ import logging
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
@@ -156,6 +157,7 @@ class ArbeitnowAdapter:
     ) -> AsyncIterator[list[NormalizedJobPosting]]:
         """Stream normalized pages following links.next until capped or caught up."""
         desc = self.descriptor
+        base_origin = self._origin(self.base_url)
         next_url: str | None = self.base_url
         visited_urls: set[str] = set()
         pages_fetched = 0
@@ -217,4 +219,16 @@ class ArbeitnowAdapter:
 
             links = payload.get("links")
             raw_next = links.get("next") if isinstance(links, Mapping) else None
-            next_url = raw_next.strip() if isinstance(raw_next, str) and raw_next.strip() else None
+            candidate = raw_next.strip() if isinstance(raw_next, str) and raw_next.strip() else None
+            # Guard against SSRF: only follow pagination links on the same API host/scheme.
+            if candidate is not None and self._origin(candidate) != base_origin:
+                raise JobBoardHttpError(
+                    f"Arbeitnow pagination URL {candidate} does not match origin of {self.base_url}.",
+                    url=candidate,
+                )
+            next_url = candidate
+
+    @staticmethod
+    def _origin(url: str) -> tuple[str, str]:
+        parsed = urlparse(url)
+        return parsed.scheme.lower(), parsed.netloc.lower()

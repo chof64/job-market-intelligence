@@ -205,3 +205,14 @@ def test_ingest_bounds_and_typo_rejected(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("INGEST_INTERVAL_HOUR", "24")
     with pytest.raises(ValidationError, match="did you mean INGEST_INTERVAL_HOURS"):
         Settings()
+    monkeypatch.delenv("INGEST_INTERVAL_HOUR")
+
+    # Shared suffixes across prefixes must suggest the same-prefix setting.
+    monkeypatch.setenv("INGEST_MAX_RETRIE", "3")
+    with pytest.raises(ValidationError, match="did you mean INGEST_MAX_RETRIES"):
+        Settings()
+    monkeypatch.delenv("INGEST_MAX_RETRIE")
+
+    monkeypatch.setenv("INGEST_TIMEOUT_SECOND", "30")
+    with pytest.raises(ValidationError, match="did you mean INGEST_TIMEOUT_SECONDS"):
+        Settings()

@@ -72,7 +72,7 @@ class NormalizedJobPosting(BaseModel):
 
     location: str | None = None
     city: str | None = None
-    country_code: str | None = Field(default=None, max_length=2)
+    country_code: str | None = None
     work_mode: WorkMode = "unknown"
 
     employment_type: EmploymentType = "unknown"
@@ -83,7 +83,7 @@ class NormalizedJobPosting(BaseModel):
 
     salary_min: float | None = Field(default=None, ge=0)
     salary_max: float | None = Field(default=None, ge=0)
-    salary_currency: str | None = Field(default=None, max_length=3)
+    salary_currency: str | None = None
     salary_period: SalaryPeriod | None = None
 
     posted_at: datetime | None = None

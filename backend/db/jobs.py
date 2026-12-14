@@ -268,18 +268,6 @@ WHERE source_key = %s
   AND started_at < NOW() - (%s * INTERVAL '1 second')
 """
 
-STALE_SCHEDULE_CLEANUP_SQL = """
-UPDATE ingestion_schedule
-SET status = 'failed',
-    last_finished_at = NOW(),
-    next_run_at = NOW(),
-    last_error = COALESCE(last_error, 'Marked failed after stale run lease timeout.'),
-    updated_at = NOW()
-WHERE source_key = %s
-  AND status = 'running'
-  AND last_started_at < NOW() - (%s * INTERVAL '1 second')
-"""
-
 START_RUN_SQL = """
 INSERT INTO ingestion_runs (source, source_key, status)
 VALUES (%s, %s, 'running')
@@ -300,6 +288,7 @@ ON CONFLICT (source_key) DO UPDATE SET
     source = EXCLUDED.source,
     status = 'running',
     last_started_at = NOW(),
+    next_run_at = LEAST(ingestion_schedule.next_run_at, NOW()),
     last_run_id = EXCLUDED.last_run_id,
     updated_at = NOW()
 """
@@ -407,80 +396,6 @@ WHERE source_key = %s
 """
 
 
-def merge_postings(
-    existing: NormalizedJobPosting,
-    incoming: NormalizedJobPosting,
-) -> NormalizedJobPosting:
-    """Merge two postings sharing a fingerprint using the same rules as SQL upsert."""
-    use_incoming_salary = existing.salary_min is None and existing.salary_max is None
-    if existing.posted_at is None:
-        posted_at = incoming.posted_at
-    elif incoming.posted_at is None:
-        posted_at = existing.posted_at
-    else:
-        posted_at = min(existing.posted_at, incoming.posted_at)
-
-    return existing.model_copy(
-        update={
-            "description_text": (
-                incoming.description_text
-                if len(incoming.description_text) > len(existing.description_text)
-                else existing.description_text
-            ),
-            "apply_url": incoming.apply_url or existing.apply_url,
-            "location": incoming.location or existing.location,
-            "city": incoming.city or existing.city,
-            "country_code": incoming.country_code or existing.country_code,
-            "work_mode": (
-                incoming.work_mode
-                if existing.work_mode == "unknown" and incoming.work_mode != "unknown"
-                else existing.work_mode
-            ),
-            "employment_type": (
-                incoming.employment_type
-                if existing.employment_type == "unknown" and incoming.employment_type != "unknown"
-                else existing.employment_type
-            ),
-            "seniority": (
-                incoming.seniority
-                if existing.seniority == "unknown" and incoming.seniority != "unknown"
-                else existing.seniority
-            ),
-            "department": incoming.department or existing.department,
-            "tags": sorted({t for t in [*existing.tags, *incoming.tags] if t}),
-            "skills": sorted({s for s in [*existing.skills, *incoming.skills] if s}),
-            "salary_min": incoming.salary_min if use_incoming_salary else existing.salary_min,
-            "salary_max": incoming.salary_max if use_incoming_salary else existing.salary_max,
-            "salary_currency": (
-                (incoming.salary_currency or existing.salary_currency)
-                if use_incoming_salary
-                else existing.salary_currency
-            ),
-            "salary_period": (
-                (incoming.salary_period or existing.salary_period)
-                if use_incoming_salary
-                else existing.salary_period
-            ),
-            "posted_at": posted_at,
-            "source_refs": {**existing.source_refs, **incoming.source_refs},
-            "raw_metadata": {**existing.raw_metadata, **incoming.raw_metadata},
-        }
-    )
-
-
-def deduplicate_batch(
-    postings: Sequence[NormalizedJobPosting],
-) -> list[NormalizedJobPosting]:
-    """Collapse duplicate fingerprints within one batch before Postgres upsert."""
-    merged: dict[str, NormalizedJobPosting] = {}
-    for posting in postings:
-        if posting.fingerprint in merged:
-            merged[posting.fingerprint] = merge_postings(merged[posting.fingerprint], posting)
-        else:
-            merged[posting.fingerprint] = posting
-    return list(merged.values())
-
-
 def _posting_to_params(posting: NormalizedJobPosting) -> dict[str, Any]:
     """Serialize one NormalizedJobPosting into named SQL parameters."""
     source_refs_payload = {
@@ -528,15 +443,14 @@ async def upsert_job_postings(
 ) -> int:
     """Upsert a batch of postings with on-save cross-source deduplication.
 
-    Returns the number of unique deduplicated postings written in the batch.
+    Returns the number of unique fingerprints written in the batch.
     """
-    unique_postings = deduplicate_batch(postings)
-    if not unique_postings:
+    if not postings:
         return 0
-    params_seq = [_posting_to_params(posting) for posting in unique_postings]
+    params_seq = [_posting_to_params(posting) for posting in postings]
     async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.executemany(UPSERT_JOB_POSTING_SQL, params_seq)
-    return len(unique_postings)
+    return len({posting.fingerprint for posting in postings})
 
 
 async def try_start_ingestion_run(
@@ -549,7 +463,6 @@ async def try_start_ingestion_run(
     """Atomically claim a running lease and mark schedule state as running."""
     async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(STALE_RUN_CLEANUP_SQL, (source_key, stale_after_seconds))
-        await cur.execute(STALE_SCHEDULE_CLEANUP_SQL, (source_key, stale_after_seconds))
         await cur.execute(START_RUN_SQL, (source, source_key))
         row = await cur.fetchone()
         if row is None:

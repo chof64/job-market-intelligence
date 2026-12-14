@@ -207,6 +207,80 @@ def test_ingest_source_cancellation_does_not_count_as_failure(monkeypatch: Monke
     assert finished["count_as_failure"] is False
 
 
+def test_ingest_source_clamps_future_posted_at_watermark(monkeypatch: MonkeyPatch) -> None:
+    now = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
+    far_future = datetime(2030, 1, 1, 0, 0, tzinfo=UTC)
+    finished: dict[str, Any] = {}
+
+    async def fake_start(pool: Any, **kwargs: Any) -> int:
+        _ = (pool, kwargs)
+        return 51
+
+    async def fake_schedule(pool: Any, source_key: str) -> IngestionScheduleState | None:
+        _ = (pool, source_key)
+        return None
+
+    async def fake_upsert(pool: Any, postings: list[NormalizedJobPosting]) -> int:
+        _ = pool
+        return len(postings)
+
+    async def fake_finish(pool: Any, **kwargs: Any) -> None:
+        _ = pool
+        finished.update(kwargs)
+
+    monkeypatch.setattr(data.ingest, "try_start_ingestion_run", fake_start)
+    monkeypatch.setattr(data.ingest, "get_ingestion_schedule", fake_schedule)
+    monkeypatch.setattr(data.ingest, "upsert_job_postings", fake_upsert)
+    monkeypatch.setattr(data.ingest, "finish_ingestion_run", fake_finish)
+
+    adapter = FakeAdapter(
+        "fake_uk",
+        batches=[[_sample_posting("fake_uk", "future", far_future)]],
+    )
+    result = asyncio.run(ingest_source(None, adapter, now_fn=lambda: now))  # type: ignore[arg-type]
+
+    assert result.status == "completed"
+    assert result.newest_posted_at == now
+    assert finished["newest_posted_at"] == now
+
+
+def test_ingest_source_releases_lease_when_schedule_read_fails_or_cancels(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    finished_events: list[dict[str, Any]] = []
+
+    async def fake_start(pool: Any, **kwargs: Any) -> int:
+        _ = (pool, kwargs)
+        return 61
+
+    async def fake_finish(pool: Any, **kwargs: Any) -> None:
+        _ = pool
+        finished_events.append(kwargs)
+
+    async def failing_schedule(pool: Any, source_key: str) -> IngestionScheduleState | None:
+        _ = (pool, source_key)
+        raise RuntimeError("pool hiccup")
+
+    monkeypatch.setattr(data.ingest, "try_start_ingestion_run", fake_start)
+    monkeypatch.setattr(data.ingest, "finish_ingestion_run", fake_finish)
+    monkeypatch.setattr(data.ingest, "get_ingestion_schedule", failing_schedule)
+
+    result = asyncio.run(ingest_source(None, FakeAdapter("fake_uk")))  # type: ignore[arg-type]
+    assert result.status == "failed"
+    assert finished_events[-1]["run_id"] == 61
+    assert finished_events[-1]["status"] == "failed"
+
+    async def cancelling_schedule(pool: Any, source_key: str) -> IngestionScheduleState | None:
+        _ = (pool, source_key)
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(data.ingest, "get_ingestion_schedule", cancelling_schedule)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(ingest_source(None, FakeAdapter("fake_uk")))  # type: ignore[arg-type]
+    assert finished_events[-1]["run_id"] == 61
+    assert finished_events[-1]["count_as_failure"] is False
+
+
 def test_ingest_source_persists_exponential_backoff_on_failure(monkeypatch: MonkeyPatch) -> None:
     now = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
     finished: dict[str, Any] = {}

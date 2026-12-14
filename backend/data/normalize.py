@@ -15,6 +15,8 @@ _GENDER_TAG_RE = re.compile(
     r"|\s*[\(\[]all genders[\)\]]",
     re.IGNORECASE,
 )
+_CPP_RE = re.compile(r"(?<!\w)c\+\+(?!\+)", re.IGNORECASE)
+_SHARP_LANG_RE = re.compile(r"(?<!\w)([cf])#(?!#)", re.IGNORECASE)
 _NON_ALNUM_RE = re.compile(r"[^\w\s]+", re.UNICODE)
 
 _BLOCK_TAGS = frozenset(
@@ -114,6 +116,8 @@ def _normalize_key_part(value: str | None, *, strip_gender_tags: bool = False) -
     text = value.strip()
     if strip_gender_tags:
         text = _GENDER_TAG_RE.sub("", text)
+    text = _CPP_RE.sub("cpp", text)
+    text = _SHARP_LANG_RE.sub(r"\1sharp", text)
     text = _NON_ALNUM_RE.sub(" ", text.casefold())
     return " ".join(text.split())
 
@@ -154,16 +158,19 @@ def normalize_work_mode(
     """Map source remote/hybrid booleans and labels onto canonical WorkMode."""
     if hybrid is True:
         return "hybrid"
-    if remote is True:
-        return "remote"
 
     combined = " ".join(label.casefold() for label in labels if label)
-    if "hybrid" in combined:
+    if _contains_token(combined, "hybrid"):
         return "hybrid"
-    if "remote" in combined or "homeoffice" in combined or "home office" in combined:
+    if remote is True:
         return "remote"
-    if "on-site" in combined or "onsite" in combined or "in-office" in combined:
+    if any(
+        _contains_token(combined, token)
+        for token in ("non-remote", "not remote", "no remote", "on-site", "onsite", "in-office")
+    ):
         return "onsite"
+    if any(_contains_token(combined, token) for token in ("remote", "homeoffice", "home office")):
+        return "remote"
 
     if remote is False:
         return "onsite"
@@ -247,7 +254,30 @@ _SENIORITY_LABEL_RULES: tuple[tuple[SeniorityLevel, tuple[str, ...]], ...] = (
 _SENIORITY_TITLE_RULES: tuple[tuple[SeniorityLevel, tuple[str, ...]], ...] = (
     ("intern", ("intern", "internship", "working student", "werkstudent")),
     ("executive", ("chief", "cto", "ceo", "cfo", "vp", "vice president", "director")),
-    ("lead", ("principal", "staff", "tech lead", "team lead", "head of", "lead")),
+    (
+        "lead",
+        (
+            "principal",
+            "staff engineer",
+            "staff software",
+            "staff developer",
+            "staff backend",
+            "staff frontend",
+            "staff full-stack",
+            "staff fullstack",
+            "staff data",
+            "staff platform",
+            "staff security",
+            "staff ml",
+            "staff ai",
+            "staff designer",
+            "staff product",
+            "tech lead",
+            "team lead",
+            "head of",
+            "lead",
+        ),
+    ),
     ("senior", ("senior", "sr")),
     ("entry", ("junior", "jr", "entry level", "entry-level", "graduate")),
 )

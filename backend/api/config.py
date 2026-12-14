@@ -14,12 +14,12 @@ DEFAULT_TINYFISH_SEARCH_BASE_URL = "https://api.search.tinyfish.ai"
 DEFAULT_TINYFISH_FETCH_BASE_URL = "https://api.fetch.tinyfish.ai"
 
 
-def _strip_typo_prefix(key: str) -> str:
-    """Return key without its app prefix, for typo similarity comparison."""
+def _typo_prefix(key: str) -> str | None:
+    """Return the owned app prefix for key, if any."""
     for prefix in _TYPO_PREFIXES:
         if key.startswith(prefix):
-            return key[len(prefix) :]
-    return key
+            return prefix
+    return None
 
 
 class Settings(BaseSettings):
@@ -121,21 +121,29 @@ class Settings(BaseSettings):
         LLM_*/CORS_* vars from other tools don't block startup.
         """
         known = {name.upper() for name in cls.model_fields}
-        # Compare the part after the shared prefix: the prefix itself inflates
-        # similarity scores (LLM_FOO looks like LLM_MODEL) and causes false hits.
-        suffixed = {_strip_typo_prefix(name): name for name in sorted(known)}
+        # Compare suffixes within the same prefix so shared names like
+        # MAX_RETRIES or TIMEOUT_SECONDS suggest the right prefixed setting.
+        by_prefix: dict[str, dict[str, str]] = {}
+        for name in sorted(known):
+            prefix = _typo_prefix(name)
+            if prefix is not None:
+                by_prefix.setdefault(prefix, {})[name[len(prefix) :]] = name
+
         unknown = sorted(
             key
             for key in {k.upper() for k in os.environ}
-            if key.startswith(_TYPO_PREFIXES) and key not in known
+            if _typo_prefix(key) is not None and key not in known
         )
         hints: list[str] = []
         for key in unknown:
+            prefix = _typo_prefix(key)
+            assert prefix is not None
+            candidates = by_prefix.get(prefix, {})
             match = difflib.get_close_matches(
-                _strip_typo_prefix(key), sorted(suffixed), n=1, cutoff=0.6
+                key[len(prefix) :], sorted(candidates), n=1, cutoff=0.6
             )
             if match:
-                hints.append(f"{key} (did you mean {suffixed[match[0]]}?)")
+                hints.append(f"{key} (did you mean {candidates[match[0]]}?)")
         if hints:
             raise ValueError(f"Unknown config variable(s): {', '.join(hints)}")
         return data

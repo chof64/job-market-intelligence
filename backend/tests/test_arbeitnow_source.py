@@ -273,6 +273,52 @@ def test_http_client_context_manager_reuses_and_closes_client() -> None:
     asyncio.run(run())
 
 
+def test_arbeitnow_adapter_rejects_off_origin_next_url() -> None:
+    requested: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requested.append(str(request.url))
+        return httpx2.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "slug": "job-1",
+                        "company_name": "Alpha",
+                        "title": "Platform Engineer",
+                        "description": "<p>K8s</p>",
+                        "remote": True,
+                        "url": "https://www.arbeitnow.com/jobs/alpha/job-1",
+                        "tags": [],
+                        "job_types": [],
+                        "location": "Berlin",
+                        "created_at": 1797210000,
+                    }
+                ],
+                "links": {"next": "http://169.254.169.254/latest/meta-data/"},
+            },
+        )
+
+    adapter = ArbeitnowAdapter(
+        source_key="arbeitnow_com",
+        base_url="https://www.arbeitnow.com/api/job-board-api",
+        display_name="Arbeitnow (.com)",
+        attribution_url="https://www.arbeitnow.com",
+        http_client=_http_client(handler),
+    )
+
+    async def collect() -> list[object]:
+        return [
+            p
+            async for batch in adapter.iter_batches(FetchOptions(max_pages=5, page_delay_seconds=0))
+            for p in batch
+        ]
+
+    with pytest.raises(JobBoardHttpError, match="does not match origin"):
+        asyncio.run(collect())
+    assert requested == ["https://www.arbeitnow.com/api/job-board-api"]
+
+
 def test_registry_registers_arbeitnow_uk() -> None:
     client = _http_client(lambda _req: httpx2.Response(200, json={}))
     adapters = build_default_adapters(client)

@@ -1,11 +1,9 @@
 """Postgres connector: connection pool, job storage, and LangGraph checkpointer."""
 
 from db.jobs import (
-    deduplicate_batch,
     ensure_jobs_schema,
     finish_ingestion_run,
     get_ingestion_schedule,
-    merge_postings,
     try_start_ingestion_run,
     upsert_job_postings,
 )
@@ -17,11 +15,9 @@ __all__ = [
     "check_connection",
     "create_pool",
     "database_lifespan",
-    "deduplicate_batch",
     "ensure_jobs_schema",
     "finish_ingestion_run",
     "get_ingestion_schedule",
-    "merge_postings",
     "try_start_ingestion_run",
     "upsert_job_postings",
 ]
