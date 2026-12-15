@@ -12,7 +12,7 @@ from api.main import create_app
 @pytest.fixture(autouse=True)
 def _clean_prefixed_env(monkeypatch: MonkeyPatch) -> None:
     """Strip ambient app env vars so each test starts from defaults."""
-    prefixes = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_")
+    prefixes = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_", "INGEST_")
     for key in [k for k in os.environ if k.upper().startswith(prefixes)]:
         monkeypatch.delenv(key, raising=False)
 
@@ -174,3 +174,45 @@ def test_tinyfish_typo_rejected_with_hint(monkeypatch: MonkeyPatch) -> None:
 def test_foreign_tinyfish_prefixed_var_ignored(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("TINYFISH_FOO", "1")
     assert Settings().tinyfish_configured is False
+
+
+def test_ingest_defaults_and_env_overrides(monkeypatch: MonkeyPatch) -> None:
+    defaults = Settings()
+    assert defaults.ingest_enabled is True
+    assert defaults.ingest_interval_hours == 24.0
+    assert defaults.ingest_max_pages == 10
+    assert defaults.ingest_page_delay_seconds == 1.0
+    assert defaults.ingest_timeout_seconds == 30.0
+    assert defaults.ingest_max_retries == 2
+
+    monkeypatch.setenv("INGEST_ENABLED", "false")
+    monkeypatch.setenv("INGEST_INTERVAL_HOURS", "12")
+    monkeypatch.setenv("INGEST_MAX_PAGES", "5")
+    custom = Settings()
+    assert custom.ingest_enabled is False
+    assert custom.ingest_interval_hours == 12.0
+    assert custom.ingest_max_pages == 5
+
+
+def test_ingest_bounds_and_typo_rejected(monkeypatch: MonkeyPatch) -> None:
+    with pytest.raises(ValidationError):
+        Settings(ingest_interval_hours=0)
+    with pytest.raises(ValidationError):
+        Settings(ingest_max_pages=0)
+    with pytest.raises(ValidationError):
+        Settings(ingest_page_delay_seconds=-1)
+
+    monkeypatch.setenv("INGEST_INTERVAL_HOUR", "24")
+    with pytest.raises(ValidationError, match="did you mean INGEST_INTERVAL_HOURS"):
+        Settings()
+    monkeypatch.delenv("INGEST_INTERVAL_HOUR")
+
+    # Shared suffixes across prefixes must suggest the same-prefix setting.
+    monkeypatch.setenv("INGEST_MAX_RETRIE", "3")
+    with pytest.raises(ValidationError, match="did you mean INGEST_MAX_RETRIES"):
+        Settings()
+    monkeypatch.delenv("INGEST_MAX_RETRIE")
+
+    monkeypatch.setenv("INGEST_TIMEOUT_SECOND", "30")
+    with pytest.raises(ValidationError, match="did you mean INGEST_TIMEOUT_SECONDS"):
+        Settings()
