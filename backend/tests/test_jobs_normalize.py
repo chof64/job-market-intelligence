@@ -103,8 +103,13 @@ def test_normalize_work_mode() -> None:
 def test_normalize_employment_type_multilingual() -> None:
     assert normalize_employment_type(["Full-Time"]) == "full_time"
     assert normalize_employment_type(["Permanent contract"]) == "full_time"
-    assert normalize_employment_type(["Indefinite contract (unbefristeter arbeitsvertrag)"]) == "full_time"
-    assert normalize_employment_type(["Unbefristeter arbeitsvertrag", "berufserfahren"]) == "full_time"
+    assert (
+        normalize_employment_type(["Indefinite contract (unbefristeter arbeitsvertrag)"])
+        == "full_time"
+    )
+    assert (
+        normalize_employment_type(["Unbefristeter arbeitsvertrag", "berufserfahren"]) == "full_time"
+    )
     assert normalize_employment_type(["Cdi - contrat à durée indéterminée"]) == "full_time"
     assert normalize_employment_type(["Part-time"]) == "part_time"
     assert normalize_employment_type(["Contract"]) == "contract"

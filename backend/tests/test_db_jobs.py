@@ -87,7 +87,9 @@ class FakePool:
         yield self.conn
 
 
-def _posting(external_id: str = "job-1", *, source_key: str = "arbeitnow_uk") -> NormalizedJobPosting:
+def _posting(
+    external_id: str = "job-1", *, source_key: str = "arbeitnow_uk"
+) -> NormalizedJobPosting:
     return NormalizedJobPosting(
         source="arbeitnow",
         source_key=source_key,

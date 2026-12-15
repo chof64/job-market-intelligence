@@ -10,7 +10,9 @@ import httpx2
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_USER_AGENT = "JobMarketIntelligence/0.1 (+https://github.com/chof64/job-market-intelligence)"
+DEFAULT_USER_AGENT = (
+    "JobMarketIntelligence/0.1 (+https://github.com/chof64/job-market-intelligence)"
+)
 DEFAULT_RETRY_BACKOFF_SECONDS = (1.0, 2.5)
 MAX_RETRY_AFTER_SECONDS = 10.0
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})

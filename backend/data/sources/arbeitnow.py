@@ -48,7 +48,10 @@ def parse_arbeitnow_posting(
     url = raw.get("url")
 
     if not all(isinstance(v, str) and v.strip() for v in (slug, title, company_name, url)):
-        logger.debug("Skipping malformed Arbeitnow item on %s: missing required fields", descriptor.source_key)
+        logger.debug(
+            "Skipping malformed Arbeitnow item on %s: missing required fields",
+            descriptor.source_key,
+        )
         return None
 
     clean_slug = slug.strip()
@@ -60,7 +63,9 @@ def parse_arbeitnow_posting(
     description_text = html_to_text(raw_description if isinstance(raw_description, str) else "")
 
     raw_location = raw.get("location")
-    location = raw_location.strip() if isinstance(raw_location, str) and raw_location.strip() else None
+    location = (
+        raw_location.strip() if isinstance(raw_location, str) and raw_location.strip() else None
+    )
 
     job_types = _string_list(raw.get("job_types"))
     tags = _string_list(raw.get("tags"))
