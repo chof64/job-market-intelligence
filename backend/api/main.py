@@ -7,6 +7,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from api.config import Settings
 from api.routes import router as api_router
+from data.enrich import build_analysis_scheduler
 from data.ingest import build_ingestion_scheduler
 from db import database_lifespan
 from providers.llm import get_chat_model
@@ -14,13 +15,24 @@ from providers.llm import get_chat_model
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Open database handles and background ingestion, then close on shutdown."""
+    """Open database handles and background schedulers, then close on shutdown."""
     async with database_lifespan(app.state.settings) as db:
         app.state.db = db
         app.state.checkpointer = db.checkpointer
+        analysis_scheduler = None
+        if db.pool is not None and app.state.settings.analysis_enabled:
+            analysis_scheduler = build_analysis_scheduler(db.pool, app.state.settings)
+            analysis_scheduler.start()
+        app.state.analysis_scheduler = analysis_scheduler
+
         scheduler = None
         if db.pool is not None and app.state.settings.ingest_enabled:
-            scheduler = build_ingestion_scheduler(db.pool, app.state.settings)
+            on_upserted = analysis_scheduler.trigger_now if analysis_scheduler is not None else None
+            scheduler = build_ingestion_scheduler(
+                db.pool,
+                app.state.settings,
+                on_postings_upserted=on_upserted,
+            )
             scheduler.start()
         app.state.ingestion_scheduler = scheduler
         try:
@@ -29,6 +41,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if scheduler is not None:
                 await scheduler.stop()
             app.state.ingestion_scheduler = None
+            if analysis_scheduler is not None:
+                await analysis_scheduler.stop()
+            app.state.analysis_scheduler = None
 
 
 def create_app() -> FastAPI:
@@ -43,6 +58,7 @@ def create_app() -> FastAPI:
     app.state.llm_factory = get_chat_model
     app.state.general_graph = None
     app.state.ingestion_scheduler = None
+    app.state.analysis_scheduler = None
 
     if settings.cors_origin_list:
         app.add_middleware(

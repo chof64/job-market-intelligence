@@ -467,29 +467,56 @@ def test_app_lifespan_starts_and_stops_scheduler_when_db_configured(
     monkeypatch: MonkeyPatch,
 ) -> None:
     events: list[str] = []
+    wired_callbacks: list[Any] = []
 
-    class FakeScheduler:
+    class FakeIngestionScheduler:
         def start(self) -> None:
-            events.append("scheduler:start")
+            events.append("ingest:start")
 
         async def stop(self) -> None:
-            events.append("scheduler:stop")
+            events.append("ingest:stop")
+
+    class FakeAnalysisScheduler:
+        def start(self) -> None:
+            events.append("analysis:start")
+
+        async def stop(self) -> None:
+            events.append("analysis:stop")
+
+        def trigger_now(self) -> None:
+            events.append("analysis:trigger")
+
+    fake_analysis = FakeAnalysisScheduler()
 
     @asynccontextmanager
     async def fake_db_lifespan(_settings: Settings):
         yield Database(pool=object(), checkpointer=object())  # type: ignore[arg-type]
 
+    def fake_build_ingest(
+        _pool: Any,
+        _settings: Settings,
+        *,
+        on_postings_upserted: Any = None,
+    ) -> FakeIngestionScheduler:
+        wired_callbacks.append(on_postings_upserted)
+        return FakeIngestionScheduler()
+
     monkeypatch.setattr(api.main, "database_lifespan", fake_db_lifespan)
+    monkeypatch.setattr(api.main, "build_ingestion_scheduler", fake_build_ingest)
     monkeypatch.setattr(
         api.main,
-        "build_ingestion_scheduler",
-        lambda _pool, _settings: FakeScheduler(),
+        "build_analysis_scheduler",
+        lambda _pool, _settings: fake_analysis,
     )
 
     app = api.main.create_app()
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
         assert app.state.ingestion_scheduler is not None
+        assert app.state.analysis_scheduler is fake_analysis
 
     assert app.state.ingestion_scheduler is None
-    assert events == ["scheduler:start", "scheduler:stop"]
+    assert app.state.analysis_scheduler is None
+    assert len(wired_callbacks) == 1
+    assert wired_callbacks[0] == fake_analysis.trigger_now
+    assert events == ["analysis:start", "ingest:start", "ingest:stop", "analysis:stop"]

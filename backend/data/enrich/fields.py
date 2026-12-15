@@ -1,0 +1,451 @@
+"""Deterministic backfill helpers for location, work mode, experience, and seniority."""
+
+import re
+
+from schemas.jobs import SeniorityLevel, WorkMode
+
+_COUNTRY_ALIASES: dict[str, str] = {
+    "uk": "GB",
+    "u.k.": "GB",
+    "united kingdom": "GB",
+    "great britain": "GB",
+    "england": "GB",
+    "scotland": "GB",
+    "wales": "GB",
+    "northern ireland": "GB",
+    "gb": "GB",
+    "germany": "DE",
+    "deutschland": "DE",
+    "de": "DE",
+    "united states": "US",
+    "united states of america": "US",
+    "usa": "US",
+    "u.s.a.": "US",
+    "u.s.": "US",
+    "us": "US",
+    "france": "FR",
+    "fr": "FR",
+    "netherlands": "NL",
+    "the netherlands": "NL",
+    "holland": "NL",
+    "nl": "NL",
+    "spain": "ES",
+    "españa": "ES",
+    "es": "ES",
+    "italy": "IT",
+    "italia": "IT",
+    "it": "IT",
+    "switzerland": "CH",
+    "schweiz": "CH",
+    "suisse": "CH",
+    "ch": "CH",
+    "austria": "AT",
+    "österreich": "AT",
+    "at": "AT",
+    "ireland": "IE",
+    "ie": "IE",
+    "poland": "PL",
+    "polska": "PL",
+    "pl": "PL",
+    "sweden": "SE",
+    "sverige": "SE",
+    "se": "SE",
+    "norway": "NO",
+    "norge": "NO",
+    "no": "NO",
+    "denmark": "DK",
+    "danmark": "DK",
+    "dk": "DK",
+    "finland": "FI",
+    "fi": "FI",
+    "portugal": "PT",
+    "pt": "PT",
+    "belgium": "BE",
+    "be": "BE",
+    "canada": "CA",
+    "ca": "CA",
+    "australia": "AU",
+    "au": "AU",
+    "new zealand": "NZ",
+    "nz": "NZ",
+    "singapore": "SG",
+    "sg": "SG",
+    "india": "IN",
+    "in": "IN",
+    "japan": "JP",
+    "jp": "JP",
+    "brazil": "BR",
+    "brasil": "BR",
+    "br": "BR",
+    "czech republic": "CZ",
+    "czechia": "CZ",
+    "cz": "CZ",
+    "israel": "IL",
+    "il": "IL",
+    "united arab emirates": "AE",
+    "uae": "AE",
+    "ae": "AE",
+}
+
+_US_STATE_CODES: frozenset[str] = frozenset(
+    {
+        "AL",
+        "AK",
+        "AZ",
+        "AR",
+        "CA",
+        "CO",
+        "CT",
+        "DE",
+        "DC",
+        "FL",
+        "GA",
+        "HI",
+        "ID",
+        "IL",
+        "IN",
+        "IA",
+        "KS",
+        "KY",
+        "LA",
+        "ME",
+        "MD",
+        "MA",
+        "MI",
+        "MN",
+        "MS",
+        "MO",
+        "MT",
+        "NE",
+        "NV",
+        "NH",
+        "NJ",
+        "NM",
+        "NY",
+        "NC",
+        "ND",
+        "OH",
+        "OK",
+        "OR",
+        "PA",
+        "RI",
+        "SC",
+        "SD",
+        "TN",
+        "TX",
+        "UT",
+        "VT",
+        "VA",
+        "WA",
+        "WV",
+        "WI",
+        "WY",
+    }
+)
+
+_KNOWN_CITY_COUNTRIES: dict[str, tuple[str, str]] = {
+    "london": ("London", "GB"),
+    "manchester": ("Manchester", "GB"),
+    "edinburgh": ("Edinburgh", "GB"),
+    "bristol": ("Bristol", "GB"),
+    "birmingham": ("Birmingham", "GB"),
+    "leeds": ("Leeds", "GB"),
+    "glasgow": ("Glasgow", "GB"),
+    "cambridge": ("Cambridge", "GB"),
+    "oxford": ("Oxford", "GB"),
+    "belfast": ("Belfast", "GB"),
+    "cardiff": ("Cardiff", "GB"),
+    "berlin": ("Berlin", "DE"),
+    "munich": ("Munich", "DE"),
+    "münchen": ("Munich", "DE"),
+    "hamburg": ("Hamburg", "DE"),
+    "frankfurt": ("Frankfurt", "DE"),
+    "cologne": ("Cologne", "DE"),
+    "köln": ("Cologne", "DE"),
+    "stuttgart": ("Stuttgart", "DE"),
+    "düsseldorf": ("Düsseldorf", "DE"),
+    "dusseldorf": ("Düsseldorf", "DE"),
+    "paris": ("Paris", "FR"),
+    "lyon": ("Lyon", "FR"),
+    "amsterdam": ("Amsterdam", "NL"),
+    "rotterdam": ("Rotterdam", "NL"),
+    "utrecht": ("Utrecht", "NL"),
+    "dublin": ("Dublin", "IE"),
+    "zurich": ("Zurich", "CH"),
+    "zürich": ("Zurich", "CH"),
+    "geneva": ("Geneva", "CH"),
+    "basel": ("Basel", "CH"),
+    "vienna": ("Vienna", "AT"),
+    "wien": ("Vienna", "AT"),
+    "madrid": ("Madrid", "ES"),
+    "barcelona": ("Barcelona", "ES"),
+    "milan": ("Milan", "IT"),
+    "rome": ("Rome", "IT"),
+    "stockholm": ("Stockholm", "SE"),
+    "copenhagen": ("Copenhagen", "DK"),
+    "oslo": ("Oslo", "NO"),
+    "helsinki": ("Helsinki", "FI"),
+    "lisbon": ("Lisbon", "PT"),
+    "warsaw": ("Warsaw", "PL"),
+    "krakow": ("Krakow", "PL"),
+    "kraków": ("Krakow", "PL"),
+    "prague": ("Prague", "CZ"),
+    "brussels": ("Brussels", "BE"),
+    "toronto": ("Toronto", "CA"),
+    "vancouver": ("Vancouver", "CA"),
+    "montreal": ("Montreal", "CA"),
+    "sydney": ("Sydney", "AU"),
+    "melbourne": ("Melbourne", "AU"),
+    "singapore": ("Singapore", "SG"),
+    "new york": ("New York", "US"),
+    "nyc": ("New York", "US"),
+    "san francisco": ("San Francisco", "US"),
+    "seattle": ("Seattle", "US"),
+    "austin": ("Austin", "US"),
+    "boston": ("Boston", "US"),
+    "chicago": ("Chicago", "US"),
+    "los angeles": ("Los Angeles", "US"),
+    "denver": ("Denver", "US"),
+    "atlanta": ("Atlanta", "US"),
+    "miami": ("Miami", "US"),
+    "dallas": ("Dallas", "US"),
+    "houston": ("Houston", "US"),
+    "washington": ("Washington", "US"),
+    "dubai": ("Dubai", "AE"),
+    "tel aviv": ("Tel Aviv", "IL"),
+    "bengaluru": ("Bengaluru", "IN"),
+    "bangalore": ("Bengaluru", "IN"),
+    "tokyo": ("Tokyo", "JP"),
+}
+
+_NON_CITY_TOKENS: frozenset[str] = frozenset(
+    {
+        "remote",
+        "hybrid",
+        "onsite",
+        "on-site",
+        "worldwide",
+        "global",
+        "anywhere",
+        "europe",
+        "emea",
+        "apac",
+        "latam",
+        "north america",
+        "americas",
+        "eu",
+        "eea",
+        "flexible",
+        "multiple locations",
+        "various",
+        "homeoffice",
+        "home office",
+        "home-based",
+        "home based",
+    }
+)
+
+_LOCATION_PREFIX_NOISE_RE = re.compile(
+    r"^(?:remote|hybrid|on-?site)\s*[-:/|]\s*",
+    re.IGNORECASE,
+)
+_LOCATION_PARENS_RE = re.compile(r"\s*\([^)]*\)")
+
+_HYBRID_RE = re.compile(
+    r"\bhybrid\b"
+    r"|\b[1-4]\s*(?:to|-|–)\s*[2-4]\s*days?\s+(?:a|per)\s+week\s+in(?:\s+the)?\s+office\b"
+    r"|\b[1-4]\s*days?\s+(?:a|per)\s+week\s+in(?:\s+the)?\s+office\b"
+    r"|\bpart(?:ially)?\s+remote\b",
+    re.IGNORECASE,
+)
+_REMOTE_RE = re.compile(
+    r"\b(?:fully|100%|completely|entirely)\s+remote\b"
+    r"|\bremote[- ]first\b"
+    r"|\bremote[- ]only\b"
+    r"|\bwork\s+from\s+(?:anywhere|home)\b"
+    r"|\bremote\b",
+    re.IGNORECASE,
+)
+_ONSITE_RE = re.compile(
+    r"\b(?:fully\s+)?(?:on-?site|in-?office|office[- ]based)\b"
+    r"|\b5\s*days?\s+(?:a|per)\s+week\s+in(?:\s+the)?\s+office\b"
+    r"|\bnot\s+remote\b|\bnon-?remote\b",
+    re.IGNORECASE,
+)
+
+# Experience patterns carefully scoped to requirement phrasing, avoiding company history.
+_YEARS_EXP_RE = re.compile(
+    r"(?:(?:minimum(?:\s+of)?|at\s+least|min\.?)\s+)?"
+    r"(?P<years>\d{1,2})\s*(?:\+|plus|\s*(?:-|–|to)\s*\d{1,2})?\s*"
+    r"(?:years?|yrs?)(?:'s|'|\s+of)?\s+"
+    r"(?:[A-Za-z-]+\s+){0,4}?"
+    r"(?:experience|background|track\s+record|working\s+with|working\s+in|building|developing|engineering|leading|managing)",
+    re.IGNORECASE,
+)
+_COMPANY_HISTORY_RE = re.compile(
+    r"\b(?:founded|established|over\s+\d+\s+years?\s+(?:in\s+business|of\s+(?:history|innovation|excellence|serving|helping))|for\s+more\s+than\s+\d+\s+years?)\b",
+    re.IGNORECASE,
+)
+
+_SENIORITY_TEXT_RULES: tuple[tuple[SeniorityLevel, re.Pattern[str]], ...] = (
+    ("intern", re.compile(r"\b(?:internship|working\s+student|werkstudent)\b", re.IGNORECASE)),
+    ("lead", re.compile(r"\b(?:principal|staff[- ]level|tech(?:nical)?\s+lead)\b", re.IGNORECASE)),
+    (
+        "senior",
+        re.compile(
+            r"\b(?:senior[- ]level|senior\s+(?:engineer|developer|role|position))\b", re.IGNORECASE
+        ),
+    ),
+    ("mid", re.compile(r"\b(?:mid[- ]level|intermediate[- ]level)\b", re.IGNORECASE)),
+    (
+        "entry",
+        re.compile(r"\b(?:entry[- ]level|junior[- ]level|new\s+grad(?:uate)?)\b", re.IGNORECASE),
+    ),
+)
+
+
+def parse_city_and_country(
+    location: str | None,
+    *,
+    existing_city: str | None = None,
+    existing_country_code: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Extract canonical (city, ISO-2 country_code) from a free-text location string.
+
+    Preserves non-empty existing_city / existing_country_code values when present.
+    """
+    city = existing_city.strip() if existing_city and existing_city.strip() else None
+    country = (
+        existing_country_code.strip().upper()
+        if existing_country_code and existing_country_code.strip()
+        else None
+    )
+
+    if not location or not location.strip():
+        return city, country
+
+    cleaned = _LOCATION_PARENS_RE.sub("", location.strip())
+    cleaned = _LOCATION_PREFIX_NOISE_RE.sub("", cleaned).strip()
+    if not cleaned:
+        return city, country
+
+    # Split on commas, slashes, pipes, or " - " separators.
+    parts = [p.strip() for p in re.split(r"[,/|]|\s+-\s+", cleaned) if p.strip()]
+    if not parts:
+        return city, country
+
+    # 1. Known major cities set the city, but the country still comes from
+    #    explicit segments below so "Cambridge, MA, USA" is US, not GB.
+    known_country_fallback: str | None = None
+    for part in parts:
+        known = _KNOWN_CITY_COUNTRIES.get(part.casefold())
+        if known is not None:
+            known_city, known_country = known
+            if city is None:
+                city = known_city
+            known_country_fallback = known_country
+            break
+
+    # 2. Resolve country_code from right-to-left segments (most specific region last).
+    #    Codes that mean both a country and a US state (CA, DE, IL, IN) are
+    #    skipped unless another segment confirms the country: guessing wrong
+    #    also corrupts "$" salary currency via the country default.
+    if country is None:
+        for idx in range(len(parts) - 1, -1, -1):
+            part = parts[idx]
+            lowered = part.casefold()
+            is_country = lowered in _COUNTRY_ALIASES
+            is_state = len(part) == 2 and part.upper() in _US_STATE_CODES and idx > 0
+            if is_country and is_state:
+                continue
+            if is_country:
+                country = _COUNTRY_ALIASES[lowered]
+                break
+            if is_state:
+                country = "US"
+                break
+        if country is None:
+            country = known_country_fallback
+
+    # 3. Fallback: first segment is likely a city if it is not a country, state code, or remote tag.
+    if city is None:
+        first = parts[0]
+        first_lower = first.casefold()
+        if (
+            first_lower not in _NON_CITY_TOKENS
+            and first_lower not in _COUNTRY_ALIASES
+            and not (len(first) == 2 and first.upper() in _US_STATE_CODES)
+            and any(ch.isalpha() for ch in first)
+            and len(first) <= 64
+        ):
+            city = first
+
+    return city, country
+
+
+def extract_work_mode_from_text(
+    description_text: str,
+    *,
+    location: str | None = None,
+) -> WorkMode:
+    """Infer WorkMode from description text and location when source metadata is unknown."""
+    haystack = "\n".join(part for part in (location or "", description_text) if part)
+    if not haystack:
+        return "unknown"
+    if _HYBRID_RE.search(haystack):
+        return "hybrid"
+    # Onsite before remote so denials ("not remote", "non-remote") still win
+    # now that the remote pattern also matches the bare word.
+    if _ONSITE_RE.search(haystack):
+        return "onsite"
+    if _REMOTE_RE.search(haystack):
+        return "remote"
+    return "unknown"
+
+
+def extract_min_years_experience(description_text: str) -> int | None:
+    """Extract the minimum required years of experience mentioned in a posting."""
+    if not description_text:
+        return None
+
+    candidates: list[int] = []
+    for match in _YEARS_EXP_RE.finditer(description_text):
+        # Scope company-history check to the same sentence so an adjacent sentence
+        # ("Founded 25 years ago! Seeking 4+ years experience.") does not suppress matches.
+        before = description_text[max(0, match.start() - 60) : match.start()]
+        after = description_text[match.end() : min(len(description_text), match.end() + 40)]
+        sentence_before = re.split(r"[.!?\n]", before)[-1]
+        sentence_after = re.split(r"[.!?\n]", after)[0]
+        sentence_window = f"{sentence_before}{match.group(0)}{sentence_after}"
+        if _COMPANY_HISTORY_RE.search(sentence_window):
+            continue
+        years = int(match.group("years"))
+        if 0 <= years <= 25:
+            candidates.append(years)
+
+    if not candidates:
+        return None
+    return min(candidates)
+
+
+def infer_seniority_from_text(
+    description_text: str,
+    *,
+    min_years: int | None = None,
+) -> SeniorityLevel:
+    """Infer SeniorityLevel from experience requirements or explicit JD cues."""
+    if min_years is not None:
+        if min_years <= 1:
+            return "entry"
+        if min_years <= 4:
+            return "mid"
+        if min_years <= 8:
+            return "senior"
+        return "lead"
+
+    if description_text:
+        for level, pattern in _SENIORITY_TEXT_RULES:
+            if pattern.search(description_text):
+                return level
+
+    return "unknown"

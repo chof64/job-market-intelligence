@@ -23,7 +23,7 @@ SeniorityLevel = Literal[
     "executive",
     "unknown",
 ]
-SalaryPeriod = Literal["hourly", "monthly", "annual"]
+SalaryPeriod = Literal["hourly", "daily", "monthly", "annual"]
 IngestionRunStatus = Literal["running", "completed", "failed"]
 ScheduleStatus = Literal["idle", "running", "failed"]
 
