@@ -346,6 +346,7 @@ def test_run_due_enrichment_respects_schedule_shortened_interval_and_force(
 
 def test_analysis_scheduler_wakes_early_on_trigger_now(monkeypatch: MonkeyPatch) -> None:
     calls: list[bool] = []
+    rollup_forces: list[bool] = []
     first_done = asyncio.Event()
     second_done = asyncio.Event()
 
@@ -358,7 +359,15 @@ def test_analysis_scheduler_wakes_early_on_trigger_now(monkeypatch: MonkeyPatch)
             second_done.set()
         return None, 3600.0
 
+    async def fake_due_rollups(
+        pool: Any, *, force: bool = False, **kwargs: Any
+    ) -> tuple[Any, float]:
+        _ = (pool, kwargs)
+        rollup_forces.append(force)
+        return None, 3600.0
+
     monkeypatch.setattr(pipeline_mod, "run_due_enrichment", fake_due)
+    monkeypatch.setattr(pipeline_mod, "run_due_rollups", fake_due_rollups)
 
     async def run() -> None:
         scheduler = MarketAnalysisScheduler(
@@ -374,6 +383,45 @@ def test_analysis_scheduler_wakes_early_on_trigger_now(monkeypatch: MonkeyPatch)
 
     asyncio.run(run())
     assert calls[:2] == [False, True]
+    assert rollup_forces[:2] == [False, False]
+
+
+def test_analysis_scheduler_forces_rollups_after_enrichment_updates(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    rollup_calls: list[bool] = []
+
+    async def fake_due_with_updates(pool: Any, **kwargs: Any) -> tuple[AnalysisRunResult, float]:
+        _ = (pool, kwargs)
+        return (
+            AnalysisRunResult(
+                run_id=1,
+                job_key=ENRICH_JOB_KEY,
+                status="completed",
+                rows_scanned=10,
+                rows_updated=10,
+                batches_processed=1,
+            ),
+            3600.0,
+        )
+
+    async def fake_due_rollups(
+        pool: Any, *, force: bool = False, **kwargs: Any
+    ) -> tuple[Any, float]:
+        _ = (pool, kwargs)
+        rollup_calls.append(force)
+        return None, 7200.0
+
+    monkeypatch.setattr(pipeline_mod, "run_due_enrichment", fake_due_with_updates)
+    monkeypatch.setattr(pipeline_mod, "run_due_rollups", fake_due_rollups)
+
+    async def run() -> None:
+        scheduler = MarketAnalysisScheduler(None, enrich_interval_seconds=3600.0)  # type: ignore[arg-type]
+        _res, wait_seconds = await scheduler._run_cycle(force=False)
+        assert wait_seconds == pytest.approx(3600.0)
+
+    asyncio.run(run())
+    assert rollup_calls == [True]
 
 
 def test_ingestion_scheduler_triggers_callback_only_when_postings_upserted(

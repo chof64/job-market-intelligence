@@ -92,6 +92,10 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
         _ = pool
         events.append("analysis_schema")
 
+    async def fake_rollups_schema(pool: Any) -> None:
+        _ = pool
+        events.append("rollups_schema")
+
     class FakeSaver:
         async def setup(self) -> None:
             events.append("setup")
@@ -110,6 +114,7 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
     monkeypatch.setattr(db.lifespan, "check_connection", fake_check)
     monkeypatch.setattr(db.lifespan, "ensure_jobs_schema", fake_schema)
     monkeypatch.setattr(db.lifespan, "ensure_analysis_schema", fake_analysis_schema)
+    monkeypatch.setattr(db.lifespan, "ensure_rollups_schema", fake_rollups_schema)
     monkeypatch.setattr(db.lifespan, "AsyncPostgresSaver", FakeSaverType)
 
     settings = Settings(
@@ -132,6 +137,7 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
         "check",
         "jobs_schema",
         "analysis_schema",
+        "rollups_schema",
         f"saver:{conninfo}",
         "setup",
         "close",

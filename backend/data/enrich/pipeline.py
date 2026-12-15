@@ -27,6 +27,7 @@ from data.enrich.salary import (
 from data.enrich.skills import extract_skills
 from data.http import JobBoardHttpClient
 from data.ingest import compute_failure_backoff_seconds
+from data.rollups.pipeline import DEFAULT_ROLLUP_INTERVAL_SECONDS, run_due_rollups
 from db.analysis import (
     apply_posting_enrichments,
     fetch_postings_for_enrichment,
@@ -380,7 +381,7 @@ async def run_due_enrichment(
 
 
 class MarketAnalysisScheduler:
-    """In-process background scheduler for enrichment (and Phase 2 market rollups)."""
+    """In-process background scheduler chaining posting enrichment and market rollups."""
 
     def __init__(
         self,
@@ -389,6 +390,10 @@ class MarketAnalysisScheduler:
         enrich_interval_seconds: float = DEFAULT_ENRICH_INTERVAL_SECONDS,
         enrich_batch_size: int = 200,
         enrich_max_batches: int = 50,
+        rollup_interval_seconds: float = DEFAULT_ROLLUP_INTERVAL_SECONDS,
+        stale_posting_days: int = 14,
+        min_salary_sample: int = 5,
+        min_skill_pair_count: int = 3,
         failure_retry_seconds: float = DEFAULT_FAILURE_RETRY_SECONDS,
         fx_refresh_enabled: bool = True,
         fx_refresh_hours: float = 24.0,
@@ -399,6 +404,10 @@ class MarketAnalysisScheduler:
         self._enrich_interval_seconds = enrich_interval_seconds
         self._enrich_batch_size = enrich_batch_size
         self._enrich_max_batches = enrich_max_batches
+        self._rollup_interval_seconds = rollup_interval_seconds
+        self._stale_posting_days = stale_posting_days
+        self._min_salary_sample = min_salary_sample
+        self._min_skill_pair_count = min_skill_pair_count
         self._failure_retry_seconds = failure_retry_seconds
         self._fx_refresh_enabled = fx_refresh_enabled
         self._fx_refresh_hours = fx_refresh_hours
@@ -425,8 +434,9 @@ class MarketAnalysisScheduler:
         self._wake_event.clear()
         self._task = asyncio.create_task(self._loop(), name="market-analysis-scheduler")
         logger.info(
-            "Market analysis scheduler started (enrich_interval_hours=%.2f, batch_size=%d)",
+            "Market analysis scheduler started (enrich_interval_hours=%.2f, rollup_interval_hours=%.2f, batch_size=%d)",
             self._enrich_interval_seconds / 3600.0,
+            self._rollup_interval_seconds / 3600.0,
             self._enrich_batch_size,
         )
 
@@ -449,7 +459,7 @@ class MarketAnalysisScheduler:
         async with AsyncExitStack() as stack:
             if self._http_client is not None:
                 await stack.enter_async_context(self._http_client)
-            return await run_due_enrichment(
+            enrich_result, enrich_wait = await run_due_enrichment(
                 self._pool,
                 interval_seconds=self._enrich_interval_seconds,
                 batch_size=self._enrich_batch_size,
@@ -461,6 +471,25 @@ class MarketAnalysisScheduler:
                 force=force,
                 now_fn=self._now_fn,
             )
+
+        # Refresh market rollups immediately when enrichment updated postings, or
+        # when the persisted rollup schedule is due.
+        force_rollups = bool(
+            enrich_result is not None
+            and enrich_result.status == "completed"
+            and enrich_result.rows_updated > 0
+        )
+        _rollup_result, rollup_wait = await run_due_rollups(
+            self._pool,
+            interval_seconds=self._rollup_interval_seconds,
+            failure_retry_seconds=self._failure_retry_seconds,
+            stale_posting_days=self._stale_posting_days,
+            min_salary_sample=self._min_salary_sample,
+            min_skill_pair_count=self._min_skill_pair_count,
+            force=force_rollups,
+            now_fn=self._now_fn,
+        )
+        return enrich_result, max(MIN_SLEEP_SECONDS, min(enrich_wait, rollup_wait))
 
     async def _wait_for_next_tick(self, wait_seconds: float) -> bool:
         """Sleep until timeout, wake trigger, or stop event. Returns True if woken early."""
@@ -513,6 +542,10 @@ def build_analysis_scheduler(
         enrich_interval_seconds=settings.analysis_enrich_interval_hours * 3600.0,
         enrich_batch_size=settings.analysis_enrich_batch_size,
         enrich_max_batches=settings.analysis_enrich_max_batches,
+        rollup_interval_seconds=settings.analysis_rollup_interval_hours * 3600.0,
+        stale_posting_days=settings.analysis_stale_posting_days,
+        min_salary_sample=settings.analysis_min_salary_sample,
+        min_skill_pair_count=settings.analysis_min_skill_pair_count,
         fx_refresh_enabled=settings.analysis_fx_refresh_enabled,
         fx_refresh_hours=settings.analysis_fx_refresh_hours,
         http_client=http_client,

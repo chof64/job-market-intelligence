@@ -59,7 +59,7 @@ async def run_chat_turn(
     *,
     message: str,
     thread_id: str | None = None,
-    max_tool_steps: int = 3,
+    max_tool_steps: int = 5,
 ) -> ChatResponse:
     """Invoke the routed workflow for one user turn and return a validated response.
 
@@ -189,7 +189,7 @@ async def run_chat_stream(
     *,
     message: str,
     thread_id: str | None = None,
-    max_tool_steps: int = 3,
+    max_tool_steps: int = 5,
     stream_timeout_seconds: float | None = 300.0,
     heartbeat_seconds: float = 10.0,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:

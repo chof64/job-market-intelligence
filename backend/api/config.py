@@ -100,6 +100,10 @@ class Settings(BaseSettings):
     analysis_enrich_max_batches: int = Field(default=50, ge=1, le=1000)
     analysis_fx_refresh_enabled: bool = True
     analysis_fx_refresh_hours: float = Field(default=24.0, gt=0)
+    analysis_rollup_interval_hours: float = Field(default=24.0, gt=0)
+    analysis_stale_posting_days: int = Field(default=14, ge=1, le=365)
+    analysis_min_salary_sample: int = Field(default=5, ge=1, le=100)
+    analysis_min_skill_pair_count: int = Field(default=3, ge=1, le=50)
 
     @field_validator("database_url")
     @classmethod
