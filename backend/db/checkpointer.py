@@ -34,6 +34,10 @@ def create_checkpointer_pool(conninfo: str) -> AsyncConnectionPool:
         conninfo,
         min_size=CHECKPOINTER_POOL_MIN_SIZE,
         max_size=CHECKPOINTER_POOL_MAX_SIZE,
+        # Mirror from_conn_string's autocommit connection: checkpointer
+        # migrations (CREATE INDEX CONCURRENTLY) and plain-cursor reads
+        # assume no ambient transaction block.
+        autocommit=True,
     )
 
 

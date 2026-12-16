@@ -7,11 +7,11 @@ import psycopg
 import pytest
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg import errors
-from psycopg_pool import PoolTimeout
+from psycopg_pool import PoolClosed, PoolTimeout
 from pytest import MonkeyPatch
 
 import db.pool
-from db.checkpointer import ResilientAsyncPostgresSaver
+from db.checkpointer import ResilientAsyncPostgresSaver, create_checkpointer_pool
 from db.pool import is_transient_db_error, with_db_retry
 from tools.market import _fetch_one
 
@@ -22,11 +22,12 @@ def test_transient_errors_cover_restart_shutdowns() -> None:
     assert is_transient_db_error(psycopg.OperationalError("connection lost"))
 
 
-def test_query_errors_and_pool_timeouts_are_not_transient() -> None:
+def test_query_errors_and_pool_state_errors_are_not_transient() -> None:
     assert not is_transient_db_error(errors.UniqueViolation("duplicate key"))
     assert not is_transient_db_error(errors.SyntaxError("bad sql"))
     assert not is_transient_db_error(ValueError("not a db error"))
     assert not is_transient_db_error(PoolTimeout("pool exhausted"))
+    assert not is_transient_db_error(PoolClosed("pool is closed"))
 
 
 def test_retry_returns_first_success_untouched() -> None:
@@ -160,6 +161,12 @@ def test_tool_query_survives_split_second_restart(monkeypatch: MonkeyPatch) -> N
         assert await _fetch_one(_RestartPool(), "SELECT 1") == ("ok-row",)  # type: ignore[arg-type]
 
     asyncio.run(run())
+
+
+def test_checkpointer_pool_uses_autocommit() -> None:
+    """Checkpointer migrations (CREATE INDEX CONCURRENTLY) forbid transaction blocks."""
+    pool = create_checkpointer_pool("postgresql://u:p@localhost:5432/db")
+    assert pool.kwargs["autocommit"] is True
 
 
 @pytest.mark.parametrize(

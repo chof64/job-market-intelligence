@@ -7,7 +7,7 @@ from functools import wraps
 from typing import ParamSpec, TypeVar
 
 import psycopg
-from psycopg_pool import AsyncConnectionPool, PoolTimeout
+from psycopg_pool import AsyncConnectionPool, PoolClosed, PoolTimeout
 
 logger = logging.getLogger(__name__)
 
@@ -25,10 +25,13 @@ def is_transient_db_error(exc: BaseException) -> bool:
 
     Covers AdminShutdown / ConnectionFailure / ConnectionTimeout, which all
     derive from OperationalError. Query errors (UniqueViolation, etc.),
-    cancellations, and pool saturation (PoolTimeout, which already waited
-    out the checkout budget) are never transient.
+    cancellations, and pool state errors are never transient: PoolTimeout
+    already waited out the checkout budget, and PoolClosed (shutdown) will
+    never recover by waiting.
     """
-    return isinstance(exc, psycopg.OperationalError) and not isinstance(exc, PoolTimeout)
+    return isinstance(exc, psycopg.OperationalError) and not isinstance(
+        exc, (PoolTimeout, PoolClosed)
+    )
 
 
 def with_db_retry(
@@ -82,6 +85,7 @@ def create_pool(
     min_size: int = 1,
     max_size: int = 10,
     timeout: float = 10.0,
+    autocommit: bool = False,
 ) -> AsyncConnectionPool:
     """Create a closed pool; the lifespan opens it once the app is ready."""
     return AsyncConnectionPool(
@@ -92,7 +96,7 @@ def create_pool(
         open=False,
         # Server-side prepares break on transaction-mode poolers (e.g. Supabase
         # pooler URLs), where each query can land on another server connection.
-        kwargs={"prepare_threshold": 0},
+        kwargs={"prepare_threshold": 0, "autocommit": autocommit},
     )
 
 
