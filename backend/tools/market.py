@@ -24,6 +24,7 @@ from data.rollups.compute import (
     format_attribution_rows,
     format_attribution_source,
 )
+from db.pool import with_db_retry
 from db.rollups import (
     get_rising_skill_stats,
     get_single_skill_stat,
@@ -239,12 +240,14 @@ async def _gather_bounded(
     return list(await asyncio.gather(*(_run(coro) for coro in awaitables)))
 
 
+@with_db_retry(operation="market tool query")
 async def _fetch_one(pool: AsyncConnectionPool, sql: str, params: Any = None) -> Any:
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(sql, params)
         return await cur.fetchone()
 
 
+@with_db_retry(operation="market tool query")
 async def _fetch_all(pool: AsyncConnectionPool, sql: str, params: Any = None) -> list[Any]:
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(sql, params)

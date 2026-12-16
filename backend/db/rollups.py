@@ -7,6 +7,7 @@ from typing import Any
 
 from psycopg_pool import AsyncConnectionPool
 
+from db.pool import with_db_retry
 from schemas.rollups import (
     MarketEmployerStat,
     MarketSkillPair,
@@ -1061,6 +1062,7 @@ async def persist_market_rollups(
     return len(snapshots) + len(skill_stats) + len(skill_pairs) + len(employer_stats)
 
 
+@with_db_retry(operation="rollup query")
 async def get_snapshot_series(
     pool: AsyncConnectionPool,
     *,
@@ -1075,6 +1077,7 @@ async def get_snapshot_series(
     return [_decode_snapshot_row(row) for row in rows]
 
 
+@with_db_retry(operation="rollup query")
 async def get_top_skill_stats(
     pool: AsyncConnectionPool,
     *,
@@ -1093,6 +1096,7 @@ async def get_top_skill_stats(
     return [_decode_skill_stat_row(row) for row in rows]
 
 
+@with_db_retry(operation="rollup query")
 async def get_rising_skill_stats(
     pool: AsyncConnectionPool,
     *,
@@ -1111,6 +1115,7 @@ async def get_rising_skill_stats(
     return [_decode_skill_stat_row(row) for row in rows]
 
 
+@with_db_retry(operation="rollup query")
 async def get_single_skill_stat(
     pool: AsyncConnectionPool,
     *,
@@ -1127,6 +1132,7 @@ async def get_single_skill_stat(
     return _decode_skill_stat_row(row)
 
 
+@with_db_retry(operation="rollup query")
 async def get_skill_top_roles(
     pool: AsyncConnectionPool,
     *,
@@ -1149,6 +1155,7 @@ async def get_skill_top_roles(
     ]
 
 
+@with_db_retry(operation="rollup query")
 async def get_skill_pairs(
     pool: AsyncConnectionPool,
     *,
@@ -1175,6 +1182,7 @@ async def get_skill_pairs(
     ]
 
 
+@with_db_retry(operation="rollup query")
 async def get_top_employers(
     pool: AsyncConnectionPool,
     *,
