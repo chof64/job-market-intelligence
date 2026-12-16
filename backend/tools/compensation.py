@@ -7,6 +7,7 @@ import math
 
 from langchain_core.tools import tool
 
+from data.enrich.salary import annualize_salary
 from schemas.jobs import SalaryPeriod
 
 __all__ = ["SalaryPeriod", "convert_salary_period"]
@@ -33,14 +34,12 @@ def convert_salary_period(
         raise ValueError("workdays_per_year must be between 1 and 365.")
 
     annual_hours = hours_per_week * 52
-    if from_period == "hourly":
-        annual_amount = amount * annual_hours
-    elif from_period == "daily":
-        annual_amount = amount * workdays_per_year
-    elif from_period == "monthly":
-        annual_amount = amount * 12
-    else:
-        annual_amount = amount
+    annual_amount = annualize_salary(
+        amount,
+        from_period,
+        hours_per_week=hours_per_week,
+        workdays_per_year=workdays_per_year,
+    )
 
     if to_period == "hourly":
         converted_amount = annual_amount / annual_hours

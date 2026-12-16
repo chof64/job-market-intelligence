@@ -81,7 +81,7 @@ _C_PATTERNS = (
 _SWIFT_PATTERNS = (
     re.compile(r"(?<![A-Za-z0-9_])SwiftUI(?![A-Za-z0-9_])", re.IGNORECASE),
     re.compile(
-        r"(?<![A-Za-z0-9_])Swift(?![A-Za-z0-9_])(?=.*(?:iOS|Xcode|UIKit|Objective-C|Cocoa|mobile|Kotlin|Flutter|Apple|developer|engineer))",
+        r"(?<![A-Za-z0-9_])Swift(?![A-Za-z0-9_]).{0,200}(?:iOS|Xcode|UIKit|Objective-C|Cocoa|mobile|Kotlin|Flutter|Apple)",
         re.DOTALL,
     ),
     re.compile(
@@ -327,6 +327,15 @@ class _CompiledSkill:
     exact_tags: frozenset[str]
 
 
+@dataclass(frozen=True)
+class _CombinedAliasMatcher:
+    """Single-pass alternation regex mapping matched alias text to canonical skills."""
+
+    pattern: re.Pattern[str]
+    case_sensitive: bool
+    canonicals_by_match: dict[str, tuple[str, ...]]
+
+
 def _build_compiled_skills() -> tuple[_CompiledSkill, ...]:
     compiled: list[_CompiledSkill] = []
     for spec in SKILL_TAXONOMY:
@@ -354,7 +363,71 @@ def _build_compiled_skills() -> tuple[_CompiledSkill, ...]:
     return tuple(compiled)
 
 
+def _build_combined_matchers(
+    compiled: tuple[_CompiledSkill, ...],
+) -> tuple[tuple[_CombinedAliasMatcher, ...], tuple[_CompiledSkill, ...]]:
+    """Combine standard alias skills into 3 fast single-pass regexes + custom skills.
+
+    Standard aliases are grouped by (case_sensitive, alnum_ending) and ordered
+    longest-first. Each alias precomputes every standard skill it implies (e.g.
+    "Ruby on Rails" -> ("Ruby on Rails", "Ruby"), "SQL Server" -> ("SQL Server",
+    "SQL")) so single-pass scanning preserves exact multi-skill matches at a
+    fraction of the CPU cost.
+    """
+    standard_specs = [spec for spec in SKILL_TAXONOMY if not spec.custom_patterns]
+    standard_by_name = {item.canonical: item for item in compiled}
+    standard_items = [standard_by_name[spec.canonical] for spec in standard_specs]
+    custom_items = tuple(
+        standard_by_name[spec.canonical] for spec in SKILL_TAXONOMY if spec.custom_patterns
+    )
+
+    # Group aliases by (case_sensitive, ends_with_alnum) to preserve _compile_alias boundaries.
+    buckets: dict[tuple[bool, bool], list[str]] = {}
+    for spec in standard_specs:
+        for alias in spec.aliases:
+            key = (spec.case_sensitive, alias[-1].isalnum())
+            buckets.setdefault(key, []).append(alias)
+
+    matchers: list[_CombinedAliasMatcher] = []
+    for (case_sensitive, ends_alnum), raw_aliases in buckets.items():
+        # Deduplicate while ordering longest-first so multi-word aliases win.
+        seen_keys: set[str] = set()
+        unique_aliases: list[str] = []
+        for alias in sorted(raw_aliases, key=lambda a: (-len(a), a)):
+            norm = alias if case_sensitive else alias.casefold()
+            if norm not in seen_keys:
+                seen_keys.add(norm)
+                unique_aliases.append(alias)
+
+        alt = "|".join(re.escape(alias) for alias in unique_aliases)
+        prefix = r"(?<![A-Za-z0-9_])"
+        suffix = r"(?![A-Za-z0-9_+#])" if ends_alnum else r"(?![A-Za-z0-9_])"
+        flags = 0 if case_sensitive else re.IGNORECASE
+        pattern = re.compile(f"{prefix}(?:{alt}){suffix}", flags)
+
+        canonicals_by_match: dict[str, tuple[str, ...]] = {}
+        for alias in unique_aliases:
+            matched_skills = tuple(
+                item.canonical
+                for item in standard_items
+                if any(p.search(alias) for p in item.patterns)
+            )
+            norm = alias if case_sensitive else alias.casefold()
+            canonicals_by_match[norm] = matched_skills
+
+        matchers.append(
+            _CombinedAliasMatcher(
+                pattern=pattern,
+                case_sensitive=case_sensitive,
+                canonicals_by_match=canonicals_by_match,
+            )
+        )
+
+    return tuple(matchers), custom_items
+
+
 _COMPILED_SKILLS: tuple[_CompiledSkill, ...] = _build_compiled_skills()
+_COMBINED_MATCHERS, _CUSTOM_SKILLS = _build_combined_matchers(_COMPILED_SKILLS)
 _SKILL_CATEGORY_BY_NAME: dict[str, SkillCategory] = {
     spec.canonical: spec.category for spec in SKILL_TAXONOMY
 }
@@ -398,11 +471,16 @@ def extract_skills(
         if canonical is not None:
             found.add(canonical)
 
-    # 2. Text scan over title, tags, and plain-text description.
+    # 2. Fast combined regex passes for standard aliases, plus custom-guarded skills.
     combined_parts = [part for part in (title, " ".join(tags), description_text) if part]
     haystack = "\n".join(combined_parts)
     if haystack:
-        for skill in _COMPILED_SKILLS:
+        for matcher in _COMBINED_MATCHERS:
+            for match in matcher.pattern.finditer(haystack):
+                raw = match.group(0)
+                lookup = raw if matcher.case_sensitive else raw.casefold()
+                found.update(matcher.canonicals_by_match.get(lookup, ()))
+        for skill in _CUSTOM_SKILLS:
             if skill.canonical in found:
                 continue
             if any(pattern.search(haystack) for pattern in skill.patterns):

@@ -142,7 +142,6 @@ def test_apply_posting_enrichments_matches_all_named_sql_params() -> None:
         salary_annual_usd_max=114300.0,
         salary_annual_usd_mid=101600.0,
         enrichment_version=CURRENT_ENRICHMENT_VERSION,
-        needs_llm_augmentation=False,
     )
 
     updated = asyncio.run(apply_posting_enrichments(pool, [update]))  # type: ignore[arg-type]
@@ -152,6 +151,8 @@ def test_apply_posting_enrichments_matches_all_named_sql_params() -> None:
     assert sql == APPLY_POSTING_ENRICHMENT_SQL
     expected_keys = set(_NAMED_PARAM_RE.findall(APPLY_POSTING_ENRICHMENT_SQL))
     assert set(params_list[0].keys()) == expected_keys
+    # Guard against concurrent structured salary overwrites.
+    assert "IS NOT DISTINCT FROM %(salary_min)s" in APPLY_POSTING_ENRICHMENT_SQL
 
 
 def test_enrichment_queue_retries_unconverted_pay_only_on_fresh_fx() -> None:
@@ -159,6 +160,7 @@ def test_enrichment_queue_retries_unconverted_pay_only_on_fresh_fx() -> None:
     assert "salary_currency IS NOT NULL" in FETCH_ENRICHMENT_BATCH_SQL
     assert "salary_period IS NOT NULL" in FETCH_ENRICHMENT_BATCH_SQL
     assert "SELECT MAX(fetched_at) FROM fx_rates" in FETCH_ENRICHMENT_BATCH_SQL
+    assert any("idx_job_postings_fx_retry" in stmt for stmt in ANALYSIS_SCHEMA_STATEMENTS)
 
 
 def test_fetch_postings_for_enrichment_decodes_rows() -> None:
@@ -365,8 +367,7 @@ def test_analysis_sql_integration_round_trip() -> None:
                 await cur.execute(
                     """
                     SELECT skills, role_family, city, work_mode, min_years_experience,
-                           salary_source, salary_annual_usd_mid, enrichment_version,
-                           needs_llm_augmentation
+                           salary_source, salary_annual_usd_mid, enrichment_version
                     FROM job_postings
                     WHERE fingerprint = %s
                     """,
@@ -382,7 +383,6 @@ def test_analysis_sql_integration_round_trip() -> None:
             assert row[5] == "extracted"
             assert float(row[6]) == 112500.0
             assert row[7] == CURRENT_ENRICHMENT_VERSION
-            assert row[8] is False
 
             run_id = await try_start_analysis_run(pool, job_key=job_key)
             assert run_id is not None

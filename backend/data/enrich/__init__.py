@@ -5,6 +5,7 @@ from data.enrich.fields import (
     extract_work_mode_from_text,
     infer_seniority_from_text,
     parse_city_and_country,
+    resolve_country_alias,
 )
 from data.enrich.fx import (
     DEFAULT_FX_RATES_TO_USD,
@@ -64,6 +65,7 @@ __all__ = [
     "normalize_salary_to_usd",
     "parse_city_and_country",
     "parse_frankfurter_payload",
+    "resolve_country_alias",
     "run_due_enrichment",
     "run_enrichment_cycle",
 ]

@@ -91,6 +91,31 @@ def test_extract_skills_avoids_common_false_positives() -> None:
     assert "Spark" not in skills
     assert "Next.js" not in skills
 
+    # Company name "Swift Financial" with distant "Engineer" must not match Swift.
+    swift_fp = extract_skills(
+        title="Backend Engineer",
+        description_text="Swift Financial builds payment rails. "
+        + ("x " * 120)
+        + "Python engineer.",
+    )
+    assert "Swift" not in swift_fp
+    assert "Python" in swift_fp
+
+    # Compound aliases preserve implied base skills in single-pass matching.
+    compound = extract_skills(
+        description_text="Experience with Ruby on Rails, SQL Server, AWS Lambda, and Tailwind CSS."
+    )
+    assert {
+        "Ruby on Rails",
+        "Ruby",
+        "SQL Server",
+        "SQL",
+        "Serverless",
+        "AWS",
+        "Tailwind CSS",
+        "HTML/CSS",
+    }.issubset(set(compound))
+
 
 def test_extract_skills_handles_context_guarded_short_languages() -> None:
     skills = extract_skills(
@@ -160,6 +185,9 @@ def test_parse_city_and_country_handles_international_and_ambiguous_codes() -> N
     assert parse_city_and_country("San Francisco, CA") == ("San Francisco", "US")
     assert parse_city_and_country("Austin, TX, USA") == ("Austin", "US")
     assert parse_city_and_country("Remote - UK") == (None, "GB")
+    assert parse_city_and_country("Remote (UK)") == (None, "GB")
+    assert parse_city_and_country("Remote (Germany)") == (None, "DE")
+    assert parse_city_and_country("London (Hybrid)") == ("London", "GB")
     assert parse_city_and_country("Remote") == (None, None)
     # Known-city names must not override explicit US states/countries.
     assert parse_city_and_country("Cambridge, MA, USA") == ("Cambridge", "US")
@@ -189,6 +217,16 @@ def test_work_mode_experience_and_seniority_backfill() -> None:
     assert extract_work_mode_from_text("Great team.", location="Remote - UK") == "remote"
     assert extract_work_mode_from_text("This role is not remote.") == "onsite"
     assert extract_work_mode_from_text("A non-remote position in Berlin.") == "onsite"
+    # Technical prose ("hybrid cloud", "remote servers") must not trigger false work modes.
+    assert (
+        extract_work_mode_from_text(
+            "This role is fully on-site in London building hybrid cloud infrastructure."
+        )
+        == "onsite"
+    )
+    assert (
+        extract_work_mode_from_text("Manage remote servers and distributed databases.") == "unknown"
+    )
 
     assert extract_min_years_experience("Requires 5+ years of Python engineering experience.") == 5
     assert extract_min_years_experience("At least 3-5 years working with distributed systems.") == 3
@@ -199,6 +237,12 @@ def test_work_mode_experience_and_seniority_backfill() -> None:
         == 4
     )
     assert extract_min_years_experience("Founded 20 years in business serving customers.") is None
+    multi_req_jd = (
+        "We are looking for a senior-level engineer with 6+ years of backend engineering "
+        "experience and at least 1 year of experience working with Kubernetes."
+    )
+    assert extract_min_years_experience(multi_req_jd) == 6
+    assert infer_seniority_from_text(multi_req_jd, min_years=1) == "senior"
 
     assert infer_seniority_from_text("", min_years=1) == "entry"
     assert infer_seniority_from_text("", min_years=3) == "mid"
@@ -274,6 +318,61 @@ def test_extract_salary_from_text_handles_ranges_periods_and_formats() -> None:
         95000.0,
         "GBP",
     )
+
+    # Benefits in following clauses/bullets must not suppress valid salary mentions.
+    with_benefits = extract_salary_from_text(
+        "Salary: £80,000 - £100,000 + private health insurance and learning budget."
+    )
+    assert with_benefits is not None
+    assert (with_benefits.salary_min, with_benefits.salary_max, with_benefits.salary_currency) == (
+        80000.0,
+        100000.0,
+        "GBP",
+    )
+
+    bullet_list = extract_salary_from_text(
+        "Salary: £70,000 - £85,000\n- Private health insurance\n- Learning budget"
+    )
+    assert bullet_list is not None
+    assert (bullet_list.salary_min, bullet_list.salary_max) == (70000.0, 85000.0)
+
+    # Decimals on grouped numbers and repeated suffix currency ranges.
+    decimals_range = extract_salary_from_text("Salary: £65,000.00 - £80,000.00 per year")
+    assert decimals_range is not None
+    assert (decimals_range.salary_min, decimals_range.salary_max, decimals_range.salary_period) == (
+        65000.0,
+        80000.0,
+        "annual",
+    )
+
+    decimals_monthly = extract_salary_from_text("Pay: $5,500.00/month")
+    assert decimals_monthly is not None
+    assert (decimals_monthly.salary_min, decimals_monthly.salary_period) == (5500.0, "monthly")
+
+    euro_decimals = extract_salary_from_text("Gehalt: 5.500,00 EUR / Monat")
+    assert euro_decimals is not None
+    assert (
+        euro_decimals.salary_min,
+        euro_decimals.salary_currency,
+        euro_decimals.salary_period,
+    ) == (
+        5500.0,
+        "EUR",
+        "monthly",
+    )
+
+    euro_double_suffix = extract_salary_from_text("Gehalt: 70.000€ - 85.000€ pro Jahr")
+    assert euro_double_suffix is not None
+    assert (
+        euro_double_suffix.salary_min,
+        euro_double_suffix.salary_max,
+        euro_double_suffix.salary_currency,
+    ) == (70000.0, 85000.0, "EUR")
+
+    # Letters immediately preceding "$" (typo without space) must not match R$/S$/C$.
+    no_space_usd = extract_salary_from_text("Salary for$90,000 per year")
+    assert no_space_usd is not None
+    assert (no_space_usd.salary_min, no_space_usd.salary_currency) == (90000.0, "USD")
 
 
 def test_extract_salary_rejects_funding_budgets_and_stipends() -> None:

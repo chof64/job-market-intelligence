@@ -122,6 +122,7 @@ def test_get_market_overview_returns_coverage_and_attributions() -> None:
     # 'backend_engineering' has n=40 >= 5 => median kept; 'other' has n=2 < 5 => suppressed.
     assert result["top_role_families"][0]["salary_usd_median"] == 112000.0
     assert result["top_role_families"][1]["salary_usd_median"] is None
+    assert result["last_enrichment_at"] is None
     assert result["attribution_sources"] == [
         {
             "title": "Arbeitnow job listings",
@@ -130,9 +131,34 @@ def test_get_market_overview_returns_coverage_and_attributions() -> None:
         }
     ]
 
+    # When OVERVIEW_META_SQL returns cached rollup attributions, avoid scanning job_postings.
+    cached_attr = [
+        {
+            "title": "Arbeitnow job listings",
+            "sourceName": "Arbeitnow",
+            "url": "https://www.arbeitnow.co.uk",
+        }
+    ]
+    cached_pool = FakePool(
+        fetchone_results=[
+            (500, 400, 380, 120),
+            (ts, date(2026, 12, 14), ts, cached_attr),
+        ],
+        fetchall_results=[
+            [("GB", 400), ("UNKNOWN", 10)],
+            [("backend_engineering", 120, 40, 112000.0)],
+            [("arbeitnow_uk", "arbeitnow", "idle", ts)],
+        ],
+    )
+    cached_res = asyncio.run(_tool_map(cached_pool)["get_market_overview"].ainvoke({}))
+    assert cached_res["ok"] is True
+    assert cached_res["last_enrichment_at"] == ts.isoformat()
+    assert cached_res["attribution_sources"] == cached_attr
+    assert all("jsonb_each" not in sql for sql, _ in cached_pool.cursor.executed)
+
 
 def test_get_market_snapshot_rollup_path_and_validation(monkeypatch: MonkeyPatch) -> None:
-    pool = FakePool()
+    pool = FakePool(fetchone_results=[(date(2026, 12, 14),)])
     attributions = [
         {
             "title": "Arbeitnow job listings",
@@ -154,6 +180,7 @@ def test_get_market_snapshot_rollup_path_and_validation(monkeypatch: MonkeyPatch
         onsite_count=10,
         seniority_counts={"senior": 25, "mid": 15},
         salary_disclosed_count=18,
+        salary_extracted_count=12,
         salary_disclosure_rate=0.4,
         salary_usd_p25=95000.0,
         salary_usd_median=115000.0,
@@ -166,6 +193,8 @@ def test_get_market_snapshot_rollup_path_and_validation(monkeypatch: MonkeyPatch
     snap_old = snap_new.model_copy(
         update={"snapshot_date": date(2026, 12, 14), "active_postings": 40}
     )
+
+    employer_limits_seen: list[int] = []
 
     async def fake_series(*args: Any, **kwargs: Any) -> list[MarketSnapshotDaily]:
         _ = (args, kwargs)
@@ -188,8 +217,11 @@ def test_get_market_snapshot_rollup_path_and_validation(monkeypatch: MonkeyPatch
             )
         ]
 
-    async def fake_employers(*args: Any, **kwargs: Any) -> list[MarketEmployerStat]:
+    async def fake_employers(
+        *args: Any, limit: int = 10, **kwargs: Any
+    ) -> list[MarketEmployerStat]:
         _ = (args, kwargs)
+        employer_limits_seen.append(limit)
         return [
             MarketEmployerStat(
                 country_code="GB",
@@ -199,6 +231,7 @@ def test_get_market_snapshot_rollup_path_and_validation(monkeypatch: MonkeyPatch
                 new_postings_30d=4,
                 share_of_slice=0.1111,
                 remote_share=0.4,
+                salary_disclosure_rate=0.8,
                 top_skills=["Python", "PostgreSQL"],
             )
         ]
@@ -208,18 +241,35 @@ def test_get_market_snapshot_rollup_path_and_validation(monkeypatch: MonkeyPatch
     monkeypatch.setattr(market_mod, "get_top_employers", fake_employers)
 
     tool = _tool_map(pool)["get_market_snapshot"]
-    res = asyncio.run(tool.ainvoke({"country_code": "UK", "role_family": "backend_engineering"}))
+    res = asyncio.run(
+        tool.ainvoke(
+            {
+                "country_code": "United Kingdom",
+                "role_family": "backend",
+                "top_employers_limit": 12,
+            }
+        )
+    )
     assert res["ok"] is True
     assert res["mode"] == "rollup"
     assert res["filters"] == {"country_code": "GB", "role_family": "backend_engineering"}
     assert res["confidence"] == "High"
     assert res["compensation_usd"]["median"] == 115000.0
+    assert res["compensation_usd"]["salary_sources"] == {"structured": 6, "extracted": 12}
+    assert res["compensation_usd"]["fx_as_of_date"] == "2026-12-14"
     assert [pt["date"] for pt in res["trend_series"]] == ["2026-12-14", "2026-12-15"]
     assert res["top_skills"][0]["skill"] == "Python"
     assert res["top_employers"][0]["company_name"] == "Acme"
+    assert res["top_employers"][0]["salary_disclosure_rate"] == 0.8
+    assert employer_limits_seen == [12]
     assert res["attribution_sources"] == attributions
     # Rollup path must not fall back to scanning job_postings for attributions.
-    assert pool.cursor.executed == []
+    assert all("job_postings" not in sql for sql, _ in pool.cursor.executed)
+
+    # UNKNOWN country bucket (returned by get_market_overview) must be accepted.
+    unknown_res = asyncio.run(tool.ainvoke({"country_code": "UNKNOWN"}))
+    assert unknown_res["ok"] is True
+    assert unknown_res["filters"]["country_code"] == "UNKNOWN"
 
     bad_role = asyncio.run(tool.ainvoke({"role_family": "astronaut"}))
     assert bad_role["ok"] is False
@@ -415,6 +465,16 @@ def test_get_skill_insights_single_skill_canonicalization_and_leaderboard(
     assert [s["skill"] for s in board["rising_skills"]] == ["LangGraph"]
     assert board["attribution_sources"] == attributions
 
+    # When min_salary_sample exceeds disclosed counts, salary_premium_vs_slice must be suppressed.
+    strict_tool = _tool_map(FakePool(), min_salary_sample=25)["get_skill_insights"]
+    strict_deep = asyncio.run(
+        strict_tool.ainvoke(
+            {"skill": "postgres", "country_code": "GB", "role_family": "backend_engineering"}
+        )
+    )
+    assert strict_deep["compensation_usd"]["median"] is None
+    assert strict_deep["salary_premium_vs_slice"] is None
+
 
 def test_search_indexed_jobs_canonicalizes_skills_and_handles_db_errors() -> None:
     ts = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
@@ -440,18 +500,36 @@ def test_search_indexed_jobs_canonicalizes_skills_and_handles_db_errors() -> Non
         "arbeitnow",
         {"arbeitnow_uk": {"source": "arbeitnow", "attribution_url": "https://www.arbeitnow.co.uk"}},
         14,
+        5,
     )
     pool = FakePool(fetchall_results=[[row]])
     tool = _tool_map(pool)["search_indexed_jobs"]
 
     res = asyncio.run(
-        tool.ainvoke({"skills": ["postgres", "k8s"], "country_code": "GB", "salary_only": True})
+        tool.ainvoke(
+            {
+                "skills": ["postgres", "k8s"],
+                "company_name": "Acme_Corp%",
+                "country_code": "Germany",
+                "role_family": "devops",
+                "salary_only": True,
+                "sort_by": "salary_desc",
+            }
+        )
     )
     assert res["ok"] is True
     assert res["total_matches"] == 14
     assert res["returned_count"] == 1
     assert res["filters"]["skills"] == ["PostgreSQL", "Kubernetes"]
+    assert res["filters"]["country_code"] == "DE"
+    assert res["filters"]["role_family"] == "devops_platform"
+    assert res["filters"]["company_name"] == "Acme_Corp%"
+    assert res["filters"]["sort_by"] == "salary_desc"
     assert res["jobs"][0]["salary_annual_usd_min"] == 101600.0
+    assert res["jobs"][0]["min_years_experience"] == 5
+    executed_sql, executed_params = pool.cursor.executed[-1]
+    assert "ORDER BY salary_annual_usd_mid DESC NULLS LAST" in executed_sql
+    assert "%Acme\\_Corp\\%%" in executed_params
     assert res["attribution_sources"] == [
         {
             "title": "Arbeitnow job listings",
@@ -459,6 +537,14 @@ def test_search_indexed_jobs_canonicalizes_skills_and_handles_db_errors() -> Non
             "url": "https://www.arbeitnow.co.uk",
         }
     ]
+
+    # UNKNOWN country translates to NULL/empty country_code check in live SQL.
+    unknown_pool = FakePool(fetchall_results=[[]])
+    unknown_res = asyncio.run(
+        _tool_map(unknown_pool)["search_indexed_jobs"].ainvoke({"country_code": "UNKNOWN"})
+    )
+    assert unknown_res["ok"] is True
+    assert "(country_code IS NULL OR country_code = '')" in unknown_pool.cursor.executed[-1][0]
 
     # Database failure returns ok=False instead of crashing the turn.
     broken_tool = _tool_map(FakePool(error=RuntimeError("connection lost")))["search_indexed_jobs"]

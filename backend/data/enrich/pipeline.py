@@ -10,6 +10,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from api.config import Settings
 from data.clock import ensure_utc as _ensure_utc
+from data.clock import remaining_schedule_wait_seconds
 from data.clock import utcnow as _utcnow
 from data.enrich.fields import (
     extract_min_years_experience,
@@ -55,7 +56,6 @@ DEFAULT_FAILURE_RETRY_SECONDS = 900.0
 DEFAULT_STALE_LEASE_SECONDS = 7200
 BACKLOG_CONTINUATION_SECONDS = 60.0
 MIN_SLEEP_SECONDS = 1.0
-MIN_LLM_CANDIDATE_DESCRIPTION_LEN = 120
 
 
 def enrich_posting(
@@ -127,12 +127,6 @@ def enrich_posting(
         fx_rates=fx_rates,
     )
 
-    # Mark postings with substantial descriptions that still lack role or skills
-    # for future batched LLM augmentation.
-    needs_llm_augmentation = len(
-        posting.description_text.strip()
-    ) >= MIN_LLM_CANDIDATE_DESCRIPTION_LEN and (role_family == "other" or not skills)
-
     return PostingEnrichmentUpdate(
         posting_id=posting.id,
         skills=skills,
@@ -151,8 +145,23 @@ def enrich_posting(
         salary_annual_usd_max=usd_max,
         salary_annual_usd_mid=usd_mid,
         enrichment_version=enrichment_version,
-        needs_llm_augmentation=needs_llm_augmentation,
     )
+
+
+def _enrich_batch(
+    batch: list[JobPostingForEnrichment],
+    fx_rates: Mapping[str, float],
+    target_version: int,
+) -> list[PostingEnrichmentUpdate]:
+    """Run CPU-bound regex enrichment on a batch (called via asyncio.to_thread)."""
+    return [
+        enrich_posting(
+            posting,
+            fx_rates=fx_rates,
+            enrichment_version=target_version,
+        )
+        for posting in batch
+    ]
 
 
 async def run_enrichment_cycle(
@@ -213,14 +222,12 @@ async def run_enrichment_cycle(
             if not batch:
                 break
 
-            updates = [
-                enrich_posting(
-                    posting,
-                    fx_rates=fx_rates,
-                    enrichment_version=target_version,
-                )
-                for posting in batch
-            ]
+            updates = await asyncio.to_thread(
+                _enrich_batch,
+                batch,
+                fx_rates,
+                target_version,
+            )
             updated = await apply_posting_enrichments(pool, updates)
             batches_processed += 1
             rows_scanned += len(batch)
@@ -273,6 +280,7 @@ async def run_enrichment_cycle(
             rows_scanned=rows_scanned,
             rows_updated=rows_updated,
             batches_processed=batches_processed,
+            has_more_backlog=has_more_backlog,
             next_run_at=next_run_at,
         )
     except asyncio.CancelledError:
@@ -352,16 +360,16 @@ async def run_due_enrichment(
     if not force:
         schedule = await get_analysis_schedule(pool, ENRICH_JOB_KEY)
         if schedule is not None:
-            due_at = _ensure_utc(schedule.next_run_at)
-            if schedule.status == "idle" and schedule.last_success_at is not None:
-                interval_due_at = _ensure_utc(schedule.last_success_at) + timedelta(
-                    seconds=interval_seconds
-                )
-                due_at = min(due_at, interval_due_at)
-
-            remaining = (due_at - now).total_seconds()
-            if remaining > 0:
-                return None, max(MIN_SLEEP_SECONDS, remaining)
+            wait = remaining_schedule_wait_seconds(
+                status=schedule.status,
+                next_run_at=schedule.next_run_at,
+                last_success_at=schedule.last_success_at,
+                interval_seconds=interval_seconds,
+                now=now,
+                min_sleep_seconds=MIN_SLEEP_SECONDS,
+            )
+            if wait is not None:
+                return None, wait
 
     result = await run_enrichment_cycle(
         pool,
@@ -472,12 +480,13 @@ class MarketAnalysisScheduler:
                 now_fn=self._now_fn,
             )
 
-        # Refresh market rollups immediately when enrichment updated postings, or
-        # when the persisted rollup schedule is due.
+        # Refresh market rollups once enrichment finishes updating postings
+        # (deferring while a large backfill still has backlog batches pending).
         force_rollups = bool(
             enrich_result is not None
             and enrich_result.status == "completed"
             and enrich_result.rows_updated > 0
+            and not enrich_result.has_more_backlog
         )
         _rollup_result, rollup_wait = await run_due_rollups(
             self._pool,

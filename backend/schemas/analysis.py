@@ -96,7 +96,6 @@ class PostingEnrichmentUpdate(BaseModel):
     salary_annual_usd_max: float | None = Field(default=None, ge=0)
     salary_annual_usd_mid: float | None = Field(default=None, ge=0)
     enrichment_version: int = Field(ge=1)
-    needs_llm_augmentation: bool = False
 
 
 class FxRate(BaseModel):
@@ -141,5 +140,6 @@ class AnalysisRunResult(BaseModel):
     rows_scanned: int = 0
     rows_updated: int = 0
     batches_processed: int = 0
+    has_more_backlog: bool = False
     next_run_at: datetime | None = None
     error_message: str | None = None

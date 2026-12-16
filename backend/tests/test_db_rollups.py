@@ -31,6 +31,10 @@ from db.rollups import (
     INSERT_MARKET_EMPLOYER_STAT_SQL,
     INSERT_MARKET_SKILL_PAIR_SQL,
     INSERT_MARKET_SKILL_STAT_SQL,
+    QUERY_EMPLOYER_AGGREGATES_SQL,
+    QUERY_SKILL_AGGREGATES_SQL,
+    QUERY_SKILL_PAIR_AGGREGATES_SQL,
+    QUERY_SNAPSHOT_AGGREGATES_SQL,
     ROLLUP_SCHEMA_STATEMENTS,
     UPSERT_MARKET_SNAPSHOT_SQL,
     ensure_rollups_schema,
@@ -43,6 +47,7 @@ from db.rollups import (
     get_top_employers,
     get_top_skill_stats,
     persist_market_rollups,
+    query_skill_pair_aggregates,
 )
 from schemas.jobs import NormalizedJobPosting
 from schemas.rollups import (
@@ -131,6 +136,17 @@ def test_ensure_rollups_schema_runs_all_ddl_in_transaction() -> None:
 
     assert pool.conn.transactions == 1
     assert [sql for sql, _ in pool.cursor.executed] == list(ROLLUP_SCHEMA_STATEMENTS)
+    # Inflow windows include expired postings within 30d/14d; skill pairs are capped per skill.
+    assert "INTERVAL '30 days'" in QUERY_SNAPSHOT_AGGREGATES_SQL
+    assert "salary_source = 'extracted'" in QUERY_SNAPSHOT_AGGREGATES_SQL
+    assert "INTERVAL '14 days'" in QUERY_SKILL_AGGREGATES_SQL
+    assert "HAVING COUNT(*) FILTER (WHERE is_active) > 0" in QUERY_SKILL_AGGREGATES_SQL
+    assert "HAVING COUNT(*) FILTER (WHERE is_active) > 0" in QUERY_EMPLOYER_AGGREGATES_SQL
+    assert "WHERE rn_a <= %s OR rn_b <= %s" in QUERY_SKILL_PAIR_AGGREGATES_SQL
+
+    pair_pool = FakePool(fetchall_results=[[]])
+    asyncio.run(query_skill_pair_aggregates(pair_pool, min_pair_count=4, max_pairs_per_skill=15))  # type: ignore[arg-type]
+    assert pair_pool.cursor.executed == [(QUERY_SKILL_PAIR_AGGREGATES_SQL, (4, 15, 15))]
 
 
 def test_expire_stale_postings_clears_reactivated_then_expires() -> None:
@@ -270,6 +286,7 @@ def test_rollup_read_helpers_decode_rows() -> None:
         "25 employers.",
         '[{"title": "Arbeitnow job listings", "sourceName": "Arbeitnow", "url": "https://www.arbeitnow.co.uk"}]',
         ts,
+        11,
     )
     assert "MAX(snapshot_date)" in GET_SNAPSHOT_SERIES_SQL
     snaps = asyncio.run(
@@ -278,6 +295,7 @@ def test_rollup_read_helpers_decode_rows() -> None:
     assert len(snaps) == 1
     assert snaps[0].seniority_counts == {"senior": 22}
     assert snaps[0].salary_usd_median == 115000.0
+    assert snaps[0].salary_extracted_count == 11
     assert snaps[0].source_attributions == [
         {
             "title": "Arbeitnow job listings",

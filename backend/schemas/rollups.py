@@ -26,6 +26,7 @@ class MarketSnapshotDaily(BaseModel):
     unknown_work_mode_count: int = Field(default=0, ge=0)
     seniority_counts: dict[str, int] = Field(default_factory=dict)
     salary_disclosed_count: int = Field(default=0, ge=0)
+    salary_extracted_count: int = Field(default=0, ge=0)
     salary_disclosure_rate: float = Field(default=0.0, ge=0.0, le=1.0)
     salary_usd_p25: float | None = Field(default=None, ge=0)
     salary_usd_median: float | None = Field(default=None, ge=0)

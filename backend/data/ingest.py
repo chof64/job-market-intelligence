@@ -10,6 +10,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from api.config import Settings
 from data.clock import ensure_utc as _ensure_utc
+from data.clock import remaining_schedule_wait_seconds
 from data.clock import utcnow as _utcnow
 from data.http import JobBoardHttpClient
 from data.sources.base import FetchOptions, JobSourceAdapter
@@ -241,17 +242,16 @@ async def ingest_due_sources(
         now = now_fn()
 
         if schedule is not None:
-            due_at = _ensure_utc(schedule.next_run_at)
-            # If INGEST_INTERVAL_HOURS was lowered since the last success, honor the shorter cap.
-            if schedule.status == "idle" and schedule.last_success_at is not None:
-                interval_due_at = _ensure_utc(schedule.last_success_at) + timedelta(
-                    seconds=interval_seconds
-                )
-                due_at = min(due_at, interval_due_at)
-
-            remaining = (due_at - now).total_seconds()
-            if remaining > 0:
-                next_wait = min(next_wait, max(MIN_SLEEP_SECONDS, remaining))
+            wait = remaining_schedule_wait_seconds(
+                status=schedule.status,
+                next_run_at=schedule.next_run_at,
+                last_success_at=schedule.last_success_at,
+                interval_seconds=interval_seconds,
+                now=now,
+                min_sleep_seconds=MIN_SLEEP_SECONDS,
+            )
+            if wait is not None:
+                next_wait = min(next_wait, wait)
                 continue
 
         result = await ingest_source(

@@ -66,9 +66,11 @@ _COUNTRY_DEFAULT_CURRENCY: dict[str, str] = {
     "BE": "EUR",
 }
 
-_PREFIX_SYMBOLS = r"US\$|USD\$|CA\$|CAD\$|C\$|AU\$|AUD\$|A\$|NZ\$|S\$|HK\$|R\$|[£€$¥₹]"
+_PREFIX_SYMBOLS = (
+    r"(?:(?<![A-Za-z])(?:US\$|USD\$|CA\$|CAD\$|C\$|AU\$|AUD\$|A\$|NZ\$|S\$|HK\$|R\$)|[£€$¥₹])"
+)
 _SUFFIX_SYMBOLS = r"[£€$]"
-_NUM = r"\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d{1,2})?"
+_NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?"
 
 
 @lru_cache(maxsize=8)
@@ -82,19 +84,21 @@ def _salary_patterns(codes: tuple[str, ...]) -> tuple[re.Pattern[str], re.Patter
     prefix_cur = rf"(?:{_PREFIX_SYMBOLS}|\b(?:{code_alt})\b)"
     suffix_cur = rf"(?:{_SUFFIX_SYMBOLS}|\b(?:{code_alt})\b)"
     # Prefix: "£65,000 - £80,000", "$140k–$165k", "EUR 70.000 to 85.000", "£550/day".
+    # Use horizontal whitespace ([ \t]) so matches never consume trailing newlines
+    # into the next bullet/line.
     prefix_re = re.compile(
-        rf"(?P<cur>{prefix_cur})\s*"
-        rf"(?P<min>{_NUM})\s*(?P<min_k>[kK])?(?![mMbB]\b|\s*(?:million|billion|mio|mrd)\b)"
-        rf"(?:\s*(?:-|–|—|\bto\b)\s*(?:(?P<cur2>{prefix_cur})\s*)?"
-        rf"(?P<max>{_NUM})\s*(?P<max_k>[kK])?(?![mMbB]\b|\s*(?:million|billion|mio|mrd)\b))?",
+        rf"(?P<cur>{prefix_cur})[ \t]*"
+        rf"(?P<min>{_NUM})(?:[ \t]*(?P<min_k>[kK]))?(?![mMbB]\b|[ \t]*(?:million|billion|mio|mrd)\b)"
+        rf"(?:[ \t]*(?:-|–|—|\bto\b)[ \t]*(?:(?P<cur2>{prefix_cur})[ \t]*)?"
+        rf"(?P<max>{_NUM})(?:[ \t]*(?P<max_k>[kK]))?(?![mMbB]\b|[ \t]*(?:million|billion|mio|mrd)\b))?",
         re.IGNORECASE,
     )
-    # Suffix: "70,000 - 85,000 EUR", "65k-80k GBP", "80.000 €".
+    # Suffix: "70,000 - 85,000 EUR", "70.000€ - 85.000€", "65k-80k GBP", "80.000 €".
     suffix_re = re.compile(
         rf"(?<![\d.,£€$])"
-        rf"(?P<min>{_NUM})\s*(?P<min_k>[kK])?"
-        rf"(?:\s*(?:-|–|—|\bto\b)\s*(?P<max>{_NUM})\s*(?P<max_k>[kK])?)?"
-        rf"\s*(?P<cur>{suffix_cur})",
+        rf"(?P<min>{_NUM})(?:[ \t]*(?P<min_k>[kK]))?"
+        rf"(?:[ \t]*(?:(?P<cur2>{suffix_cur})[ \t]*)?(?:-|–|—|\bto\b)[ \t]*(?P<max>{_NUM})(?:[ \t]*(?P<max_k>[kK]))?)?"
+        rf"[ \t]*(?P<cur>{suffix_cur})",
         re.IGNORECASE,
     )
     return prefix_re, suffix_re
@@ -133,17 +137,29 @@ _PERIOD_PATTERNS: tuple[tuple[SalaryPeriod, re.Pattern[str]], ...] = (
     ),
 )
 
-_NON_SALARY_CONTEXT_RE = re.compile(
+# Non-salary company/financial figures rejected across the whole sentence.
+_HARD_NON_SALARY_CONTEXT_RE = re.compile(
     r"\b(?:"
     r"raised|funding|series\s+[a-f]|seed\s+round|valuation|revenue|arr|mrr|aum|turnover|gmv"
-    r"|market\s+cap|budget|learning\s+budget|training\s+budget|education\s+budget"
-    r"|equipment\s+budget|home\s+office\s+budget|stipend|allowance|relocation"
-    r"|sign(?:ing|-on)\s+bonus|referral\s+bonus|wellness|voucher|insurance|coverage"
-    r"|quota|sales\s+target|deal\s+size|acv|million|billion|customers|users|downloads"
+    r"|market\s+cap|deal\s+size|acv|million|billion|customers|users|downloads"
     r"|worth\s+of|grant|equity\s+worth|shares\s+worth"
     r")\b",
     re.IGNORECASE,
 )
+
+# Perks/allowances/quotas scoped to the immediate clause so a benefits list
+# following "Salary: £80,000 - £100,000 + private health insurance" still parses.
+_PERK_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"budget|learning\s+budget|training\s+budget|education\s+budget"
+    r"|equipment\s+budget|home\s+office\s+budget|stipend|allowance|relocation"
+    r"|sign(?:ing|-on)\s+bonus|referral\s+bonus|wellness|voucher|insurance|coverage"
+    r"|quota|sales\s+target"
+    r")\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"[\n.!?;]")
+_CLAUSE_SPLIT_RE = re.compile(r"[\n.!?;,+]|\b(?:plus|and)\b", re.IGNORECASE)
 
 _SALARY_HINT_BEFORE_RE = re.compile(
     r"\b(?:salary|compensation|pay|package|remuneration|base|ote|rate|day\s+rate|hourly\s+rate|gehalt|vergütung)\b",
@@ -237,18 +253,18 @@ def _resolve_currency(
 
 
 def _parse_number(raw: str, *, has_k: bool) -> float | None:
-    """Parse US/UK (65,000.50) and European (70.000) salary numbers."""
+    """Parse US/UK (65,000.50) and European (70.000,50) salary numbers."""
     text = raw.strip()
     if not text:
         return None
 
-    # European thousands separator without k: "70.000" or "120.000".
-    if not has_k and re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
-        text = text.replace(".", "")
-    elif not has_k and re.fullmatch(r"\d{1,3}(?:,\d{3})+", text):
+    # European thousands separator with optional comma decimal: "70.000" or "70.000,50".
+    if not has_k and re.fullmatch(r"\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?", text):
+        text = text.replace(".", "").replace(",", ".")
+    elif not has_k and re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?", text):
         text = text.replace(",", "")
-    elif has_k and "," in text and "." not in text:
-        # e.g., "65,5k" -> 65.5k
+    elif "," in text and "." not in text:
+        # e.g., "65,5k" -> 65.5k or "5500,50" -> 5500.50
         text = text.replace(",", ".")
     else:
         text = text.replace(",", "")
@@ -322,11 +338,21 @@ def _evaluate_match(
 
     before = text[max(0, match.start() - 65) : match.start()]
     after = text[match.end() : min(len(text), match.end() + 45)]
-    if _NON_SALARY_CONTEXT_RE.search(before) or _NON_SALARY_CONTEXT_RE.search(after):
+    sentence_before = _SENTENCE_SPLIT_RE.split(before)[-1]
+    sentence_after = _SENTENCE_SPLIT_RE.split(after)[0]
+    if _HARD_NON_SALARY_CONTEXT_RE.search(sentence_before) or _HARD_NON_SALARY_CONTEXT_RE.search(
+        sentence_after
+    ):
+        return None
+
+    clause_before = _CLAUSE_SPLIT_RE.split(before)[-1]
+    clause_after = _CLAUSE_SPLIT_RE.split(after)[0]
+    if _PERK_CONTEXT_RE.search(clause_before) or _PERK_CONTEXT_RE.search(clause_after):
         return None
 
     period = _detect_period(after, before)
-    has_salary_hint = bool(_SALARY_HINT_BEFORE_RE.search(before))
+    has_explicit_period = period is not None
+    has_salary_hint = bool(_SALARY_HINT_BEFORE_RE.search(sentence_before))
 
     rate = fx_rates.get(currency)
     if rate is None or rate <= 0:
@@ -361,7 +387,7 @@ def _evaluate_match(
         score += 3
     if has_salary_hint:
         score += 3
-    if _detect_period(after, before) is not None:
+    if has_explicit_period:
         score += 2
 
     # Handle "up to £90,000" where a single figure is an upper cap.

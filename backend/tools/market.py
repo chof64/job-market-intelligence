@@ -6,6 +6,7 @@ USD-standardized compensation, and attribution sources; failures return
 `ok: False` with a concise error string instead of raising.
 """
 
+import asyncio
 import json
 import logging
 from datetime import datetime
@@ -14,6 +15,7 @@ from typing import Any, get_args
 from langchain_core.tools import BaseTool, tool
 from psycopg_pool import AsyncConnectionPool
 
+from data.enrich.fields import resolve_country_alias
 from data.enrich.skills import SkillCategory, canonicalize_skill_token
 from data.rollups.compute import (
     compute_hiring_outlook,
@@ -39,6 +41,50 @@ VALID_ROLE_FAMILIES: frozenset[str] = frozenset(get_args(RoleFamily))
 VALID_WORK_MODES: frozenset[str] = frozenset(get_args(WorkMode))
 VALID_SENIORITIES: frozenset[str] = frozenset(get_args(SeniorityLevel))
 VALID_SKILL_CATEGORIES: frozenset[str] = frozenset(get_args(SkillCategory))
+VALID_SORT_BY: frozenset[str] = frozenset({"recent", "salary_desc"})
+
+_ROLE_FAMILY_ALIASES: dict[str, str] = {
+    "swe": "software_engineering",
+    "software": "software_engineering",
+    "software_engineer": "software_engineering",
+    "backend": "backend_engineering",
+    "back_end": "backend_engineering",
+    "frontend": "frontend_engineering",
+    "front_end": "frontend_engineering",
+    "fullstack": "fullstack_engineering",
+    "full_stack": "fullstack_engineering",
+    "mobile": "mobile_engineering",
+    "data": "data_engineering",
+    "data_science": "data_science_ml",
+    "ml": "data_science_ml",
+    "machine_learning": "data_science_ml",
+    "ai": "ai_engineering",
+    "genai": "ai_engineering",
+    "analytics": "data_analytics",
+    "bi": "data_analytics",
+    "devops": "devops_platform",
+    "sre": "devops_platform",
+    "platform": "devops_platform",
+    "security": "security_engineering",
+    "infosec": "security_engineering",
+    "qa": "qa_testing",
+    "testing": "qa_testing",
+    "embedded": "embedded_systems",
+    "em": "engineering_management",
+    "pm": "product_management",
+    "product": "product_management",
+    "design": "design_ux",
+    "ux": "design_ux",
+    "ui": "design_ux",
+    "sales": "sales_gtm",
+    "gtm": "sales_gtm",
+    "support": "customer_success",
+    "cs": "customer_success",
+    "finance": "finance_ops",
+    "ops": "finance_ops",
+    "hr": "hr_recruiting",
+    "recruiting": "hr_recruiting",
+}
 
 OVERVIEW_COUNTS_SQL = """
 SELECT
@@ -89,8 +135,19 @@ ORDER BY source_key ASC
 OVERVIEW_META_SQL = """
 SELECT
     (SELECT last_success_at FROM analysis_schedule WHERE job_key = 'refresh_market_rollups') AS last_rollup_at,
-    (SELECT MAX(as_of_date) FROM fx_rates) AS fx_as_of_date
+    (SELECT MAX(as_of_date) FROM fx_rates) AS fx_as_of_date,
+    (SELECT last_success_at FROM analysis_schedule WHERE job_key = 'enrich_postings') AS last_enrichment_at,
+    (
+        SELECT source_attributions
+        FROM market_snapshots_daily
+        WHERE country_code = 'ALL'
+          AND role_family = 'ALL'
+        ORDER BY snapshot_date DESC
+        LIMIT 1
+    ) AS cached_attributions
 """
+
+FX_AS_OF_SQL = "SELECT MAX(as_of_date) FROM fx_rates"
 
 OVERVIEW_ATTRIBUTIONS_SQL = """
 SELECT DISTINCT
@@ -124,15 +181,18 @@ def _iso(value: Any) -> str | None:
 def _normalize_country_filter(country_code: str | None) -> tuple[str | None, str | None]:
     if country_code is None or not country_code.strip():
         return "ALL", None
-    upper = country_code.strip().upper()
-    if upper == "ALL":
-        return "ALL", None
-    if upper == "UK":
-        return "GB", None
-    if upper == "USA":
-        return "US", None
+    cleaned = country_code.strip()
+    upper = cleaned.upper()
+    if upper in {"ALL", "UNKNOWN"}:
+        return upper, None
+    aliased = resolve_country_alias(cleaned)
+    if aliased is not None:
+        return aliased, None
     if len(upper) != 2 or not upper.isalpha():
-        return None, "country_code must be a 2-letter ISO code like 'GB', 'US', or 'DE'."
+        return (
+            None,
+            "country_code must be a 2-letter ISO code (e.g. 'GB', 'US', 'DE'), country name, 'ALL', or 'UNKNOWN'.",
+        )
     return upper, None
 
 
@@ -142,10 +202,46 @@ def _normalize_role_filter(role_family: str | None) -> tuple[str | None, str | N
     cleaned = role_family.strip().lower().replace("-", "_").replace(" ", "_")
     if cleaned == "all":
         return "ALL", None
+    cleaned = _ROLE_FAMILY_ALIASES.get(cleaned, cleaned)
     if cleaned not in VALID_ROLE_FAMILIES:
         allowed = ", ".join(sorted(VALID_ROLE_FAMILIES))
         return None, f"Unknown role_family {role_family!r}. Valid values: {allowed}."
     return cleaned, None
+
+
+def _escape_like(value: str) -> str:
+    """Escape SQL LIKE/ILIKE wildcard characters in user-provided filter text."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _parse_cached_attributions(raw: Any) -> list[dict[str, str]]:
+    parsed = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(parsed, list):
+        return []
+    return [{str(k): str(v) for k, v in item.items()} for item in parsed if isinstance(item, dict)]
+
+
+async def _fetch_one(pool: AsyncConnectionPool, sql: str, params: Any = None) -> Any:
+    async with pool.connection() as conn, conn.cursor() as cur:
+        await cur.execute(sql, params)
+        return await cur.fetchone()
+
+
+async def _fetch_all(pool: AsyncConnectionPool, sql: str, params: Any = None) -> list[Any]:
+    async with pool.connection() as conn, conn.cursor() as cur:
+        await cur.execute(sql, params)
+        return list(await cur.fetchall())
+
+
+async def _get_fx_as_of_date(pool: AsyncConnectionPool) -> str | None:
+    try:
+        row = await _fetch_one(pool, FX_AS_OF_SQL)
+    except Exception:
+        logger.debug("Could not read fx_rates as_of_date", exc_info=True)
+        return None
+    if not row or row[0] is None:
+        return None
+    return _iso(row[0])
 
 
 def _normalize_optional_enum(
@@ -170,6 +266,8 @@ def _format_compensation_block(
     disclosed_count: int,
     active_postings: int,
     min_salary_sample: int,
+    extracted_count: int | None = None,
+    fx_as_of_date: str | None = None,
 ) -> dict[str, Any]:
     rate = round(min(1.0, disclosed_count / active_postings), 4) if active_postings > 0 else 0.0
     block: dict[str, Any] = {
@@ -181,6 +279,14 @@ def _format_compensation_block(
         "median": round(median, 2) if median is not None else None,
         "p75": round(p75, 2) if p75 is not None else None,
     }
+    if extracted_count is not None:
+        clamped_extracted = max(0, min(extracted_count, disclosed_count))
+        block["salary_sources"] = {
+            "structured": disclosed_count - clamped_extracted,
+            "extracted": clamped_extracted,
+        }
+    if fx_as_of_date is not None:
+        block["fx_as_of_date"] = fx_as_of_date
     if disclosed_count < min_salary_sample:
         block["p25"] = None
         block["median"] = None
@@ -219,6 +325,7 @@ def _build_posting_where(
     country_code: str,
     role_family: str,
     query: str | None = None,
+    company_name: str | None = None,
     city: str | None = None,
     work_mode: str | None = None,
     seniority: str | None = None,
@@ -228,15 +335,21 @@ def _build_posting_where(
     clauses = ["is_active = TRUE"]
     params: list[Any] = []
 
-    if country_code != "ALL":
+    if country_code == "UNKNOWN":
+        clauses.append("(country_code IS NULL OR country_code = '')")
+    elif country_code != "ALL":
         clauses.append("country_code = %s")
         params.append(country_code)
     if role_family != "ALL":
         clauses.append("role_family = %s")
         params.append(role_family)
+    if company_name and company_name.strip():
+        pattern = f"%{_escape_like(company_name.strip())}%"
+        clauses.append(r"company_name ILIKE %s ESCAPE '\'")
+        params.append(pattern)
     if city and city.strip():
-        pattern = f"%{city.strip()}%"
-        clauses.append("(city ILIKE %s OR location ILIKE %s)")
+        pattern = f"%{_escape_like(city.strip())}%"
+        clauses.append(r"(city ILIKE %s ESCAPE '\' OR location ILIKE %s ESCAPE '\')")
         params.extend([pattern, pattern])
     if work_mode:
         clauses.append("work_mode = %s")
@@ -266,6 +379,7 @@ async def _query_live_slice_snapshot(
     work_mode: str | None,
     seniority: str | None,
     min_salary_sample: int,
+    top_employers_limit: int = 5,
 ) -> dict[str, Any]:
     where_sql, params = _build_posting_where(
         country_code=country_code,
@@ -308,7 +422,10 @@ async def _query_live_slice_snapshot(
             ORDER BY GREATEST(
                 EXTRACT(EPOCH FROM (NOW() - COALESCE(posted_at, first_seen_at))) / 86400.0, 0
             )
-        ) AS median_days_open
+        ) AS median_days_open,
+        COUNT(*) FILTER (
+            WHERE salary_annual_usd_mid IS NOT NULL AND salary_source = 'extracted'
+        )::INTEGER AS salary_extracted_count
     FROM job_postings
     WHERE {where_sql}
     """
@@ -323,12 +440,15 @@ async def _query_live_slice_snapshot(
     """
 
     top_employers_sql = f"""
-    SELECT company_name, COUNT(*)::INTEGER AS cnt
+    SELECT
+        company_name,
+        COUNT(*)::INTEGER AS cnt,
+        COUNT(*) FILTER (WHERE salary_annual_usd_mid IS NOT NULL)::INTEGER AS salary_cnt
     FROM job_postings
     WHERE {where_sql}
     GROUP BY company_name
     ORDER BY cnt DESC, company_name ASC
-    LIMIT 5
+    LIMIT %s
     """
 
     attr_sql = f"""
@@ -339,21 +459,20 @@ async def _query_live_slice_snapshot(
     LIMIT 10
     """
 
-    async with pool.connection() as conn, conn.cursor() as cur:
-        await cur.execute(agg_sql, params)
-        agg = await cur.fetchone()
-        active_postings = int(agg[0] or 0) if agg else 0
+    agg = await _fetch_one(pool, agg_sql, params)
+    active_postings = int(agg[0] or 0) if agg else 0
 
-        skill_rows: list[Any] = []
-        employer_rows: list[Any] = []
-        attr_rows: list[Any] = []
-        if active_postings > 0:
-            await cur.execute(top_skills_sql, params)
-            skill_rows = list(await cur.fetchall())
-            await cur.execute(top_employers_sql, params)
-            employer_rows = list(await cur.fetchall())
-            await cur.execute(attr_sql, params)
-            attr_rows = list(await cur.fetchall())
+    skill_rows: list[Any] = []
+    employer_rows: list[Any] = []
+    attr_rows: list[Any] = []
+    fx_as_of_date: str | None = None
+    if active_postings > 0:
+        skill_rows, employer_rows, attr_rows, fx_as_of_date = await asyncio.gather(
+            _fetch_all(pool, top_skills_sql, params),
+            _fetch_all(pool, top_employers_sql, [*params, top_employers_limit]),
+            _fetch_all(pool, attr_sql, params),
+            _get_fx_as_of_date(pool),
+        )
 
     seniority_counts = (
         {
@@ -374,6 +493,7 @@ async def _query_live_slice_snapshot(
     )
     unique_employers = int(agg[3] or 0) if agg else 0
     median_days_open = round(float(agg[19]), 2) if agg and agg[19] is not None else None
+    salary_extracted_count = int(agg[20] or 0) if agg and len(agg) > 20 else 0
     outlook, reason = compute_hiring_outlook(
         active_postings=active_postings,
         unique_employers=unique_employers,
@@ -412,6 +532,8 @@ async def _query_live_slice_snapshot(
             disclosed_count=int(agg[15] or 0) if agg else 0,
             active_postings=active_postings,
             min_salary_sample=min_salary_sample,
+            extracted_count=salary_extracted_count,
+            fx_as_of_date=fx_as_of_date,
         ),
         "median_days_open": median_days_open,
         "hiring_outlook": outlook,
@@ -430,6 +552,9 @@ async def _query_live_slice_snapshot(
                 "company_name": str(r[0]),
                 "active_postings": int(r[1]),
                 "share_of_slice": round(int(r[1]) / active_postings, 4),
+                "salary_disclosure_rate": (
+                    round(int(r[2] or 0) / int(r[1]), 4) if len(r) > 2 and int(r[1]) > 0 else 0.0
+                ),
             }
             for r in employer_rows
         ],
@@ -459,19 +584,21 @@ def build_market_tools(
         geography vs. falling back to live web search.
         """
         try:
-            async with pool.connection() as conn, conn.cursor() as cur:
-                await cur.execute(OVERVIEW_COUNTS_SQL)
-                counts = await cur.fetchone()
-                await cur.execute(OVERVIEW_COUNTRIES_SQL)
-                country_rows = list(await cur.fetchall())
-                await cur.execute(OVERVIEW_ROLES_SQL)
-                role_rows = list(await cur.fetchall())
-                await cur.execute(OVERVIEW_SOURCES_SQL)
-                source_rows = list(await cur.fetchall())
-                await cur.execute(OVERVIEW_META_SQL)
-                meta = await cur.fetchone()
-                await cur.execute(OVERVIEW_ATTRIBUTIONS_SQL)
-                attr_rows = list(await cur.fetchall())
+            counts, country_rows, role_rows, source_rows, meta = await asyncio.gather(
+                _fetch_one(pool, OVERVIEW_COUNTS_SQL),
+                _fetch_all(pool, OVERVIEW_COUNTRIES_SQL),
+                _fetch_all(pool, OVERVIEW_ROLES_SQL),
+                _fetch_all(pool, OVERVIEW_SOURCES_SQL),
+                _fetch_one(pool, OVERVIEW_META_SQL),
+            )
+            cached_attributions = (
+                _parse_cached_attributions(meta[3]) if meta and len(meta) > 3 and meta[3] else []
+            )
+            if cached_attributions:
+                attribution_sources = cached_attributions
+            else:
+                attr_rows = await _fetch_all(pool, OVERVIEW_ATTRIBUTIONS_SQL)
+                attribution_sources = format_attribution_rows(attr_rows)
         except Exception:
             logger.exception("get_market_overview failed")
             return {"ok": False, "error": "Failed to load market overview from database."}
@@ -516,9 +643,10 @@ def build_market_tools(
                 }
                 for r in source_rows
             ],
+            "last_enrichment_at": _iso(meta[2]) if meta and len(meta) > 2 else None,
             "last_rollup_at": _iso(meta[0]) if meta else None,
             "fx_as_of_date": _iso(meta[1]) if meta else None,
-            "attribution_sources": format_attribution_rows(attr_rows),
+            "attribution_sources": attribution_sources,
         }
 
     @tool
@@ -529,6 +657,7 @@ def build_market_tools(
         city: str | None = None,
         work_mode: str | None = None,
         seniority: str | None = None,
+        top_employers_limit: int = 5,
     ) -> dict[str, Any]:
         """Get demand, hiring outlook, work-mode/seniority mix, USD salary IQR, top skills, and top employers.
 
@@ -538,13 +667,16 @@ def build_market_tools(
         work_mode, seniority) are supplied.
 
         Args:
-            role_family: Canonical role family, e.g. 'backend_engineering',
-                'data_engineering', 'ai_engineering', 'product_management'. Omit for all roles.
-            country_code: 2-letter ISO country code, e.g. 'GB', 'US', 'DE'. Omit for all countries.
+            role_family: Canonical role family or shorthand, e.g. 'backend_engineering'
+                (or 'backend'), 'data_engineering', 'ai_engineering', 'product_management'.
+                Omit for all roles.
+            country_code: 2-letter ISO country code or country name, e.g. 'GB', 'US',
+                'DE', 'Germany', or 'UNKNOWN'. Omit for all countries.
             query: Optional free-text keyword filter, e.g. 'Rust' or 'FastAPI'.
             city: Optional city filter, e.g. 'London', 'Berlin'.
             work_mode: Optional work mode ('remote', 'hybrid', 'onsite').
             seniority: Optional seniority ('intern', 'entry', 'mid', 'senior', 'lead', 'executive').
+            top_employers_limit: Max top employers to return (1 to 25, default 5).
         """
         cc, cc_err = _normalize_country_filter(country_code)
         if cc_err or cc is None:
@@ -566,6 +698,7 @@ def build_market_tools(
         if sen_err:
             return {"ok": False, "error": sen_err}
 
+        clamped_employers_limit = max(1, min(int(top_employers_limit), 25))
         use_live = any(bool(v and v.strip()) for v in (query, city, wm, sen))
 
         try:
@@ -573,11 +706,15 @@ def build_market_tools(
                 series = await get_snapshot_series(pool, country_code=cc, role_family=rf, limit=30)
                 if series:
                     latest = series[0]
-                    top_skills = await get_top_skill_stats(
-                        pool, country_code=cc, role_family=rf, limit=8
-                    )
-                    top_employers = await get_top_employers(
-                        pool, country_code=cc, role_family=rf, limit=5
+                    top_skills, top_employers, fx_as_of_date = await asyncio.gather(
+                        get_top_skill_stats(pool, country_code=cc, role_family=rf, limit=8),
+                        get_top_employers(
+                            pool,
+                            country_code=cc,
+                            role_family=rf,
+                            limit=clamped_employers_limit,
+                        ),
+                        _get_fx_as_of_date(pool),
                     )
                     trend_points = [
                         {
@@ -614,6 +751,8 @@ def build_market_tools(
                             disclosed_count=latest.salary_disclosed_count,
                             active_postings=latest.active_postings,
                             min_salary_sample=min_salary_sample,
+                            extracted_count=latest.salary_extracted_count,
+                            fx_as_of_date=fx_as_of_date,
                         ),
                         "median_days_open": latest.median_days_open,
                         "hiring_outlook": latest.hiring_outlook,
@@ -626,7 +765,11 @@ def build_market_tools(
                                 "posting_count": s.posting_count,
                                 "share_of_postings": s.share_of_postings,
                                 "trend_delta_pct": s.trend_delta_pct,
-                                "salary_usd_median": s.salary_usd_median,
+                                "salary_usd_median": (
+                                    s.salary_usd_median
+                                    if s.salary_sample_size >= min_salary_sample
+                                    else None
+                                ),
                             }
                             for s in top_skills
                         ],
@@ -637,6 +780,7 @@ def build_market_tools(
                                 "new_postings_30d": e.new_postings_30d,
                                 "share_of_slice": e.share_of_slice,
                                 "remote_share": e.remote_share,
+                                "salary_disclosure_rate": e.salary_disclosure_rate,
                                 "top_skills": e.top_skills,
                             }
                             for e in top_employers
@@ -659,6 +803,7 @@ def build_market_tools(
                 work_mode=wm,
                 seniority=sen,
                 min_salary_sample=min_salary_sample,
+                top_employers_limit=clamped_employers_limit,
             )
         except Exception:
             logger.exception("get_market_snapshot failed")
@@ -681,8 +826,8 @@ def build_market_tools(
 
         Args:
             skill: Optional skill name or alias (canonicalized automatically).
-            role_family: Optional canonical role family filter.
-            country_code: Optional 2-letter ISO country code, e.g. 'GB', 'US'.
+            role_family: Optional canonical role family or shorthand filter.
+            country_code: Optional 2-letter ISO country code, country name, or 'UNKNOWN'.
             category: Optional skill category ('language', 'frontend_mobile',
                 'backend_api', 'database', 'cloud_infra', 'devops', 'data_ai',
                 'qa_security', 'product_business').
@@ -725,20 +870,25 @@ def build_market_tools(
                         ),
                     }
 
-                pairs = await get_skill_pairs(
-                    pool, skill=canonical, country_code=cc, role_family=rf, limit=10
-                )
-                top_roles = await get_skill_top_roles(
-                    pool, skill=canonical, country_code=cc, limit=8
-                )
-                baseline_series = await get_snapshot_series(
-                    pool, country_code=cc, role_family=rf, limit=1
+                pairs, top_roles, baseline_series, fx_as_of_date = await asyncio.gather(
+                    get_skill_pairs(
+                        pool, skill=canonical, country_code=cc, role_family=rf, limit=10
+                    ),
+                    get_skill_top_roles(pool, skill=canonical, country_code=cc, limit=8),
+                    get_snapshot_series(pool, country_code=cc, role_family=rf, limit=1),
+                    _get_fx_as_of_date(pool),
                 )
                 baseline_snap = baseline_series[0] if baseline_series else None
-                baseline_median = baseline_snap.salary_usd_median if baseline_snap else None
+                baseline_median = (
+                    baseline_snap.salary_usd_median
+                    if baseline_snap is not None
+                    and baseline_snap.salary_disclosed_count >= min_salary_sample
+                    else None
+                )
                 premium: dict[str, Any] | None = None
                 if (
-                    stat.salary_usd_median is not None
+                    stat.salary_sample_size >= min_salary_sample
+                    and stat.salary_usd_median is not None
                     and baseline_median is not None
                     and baseline_median > 0
                 ):
@@ -773,6 +923,7 @@ def build_market_tools(
                         disclosed_count=stat.salary_sample_size,
                         active_postings=stat.posting_count,
                         min_salary_sample=min_salary_sample,
+                        fx_as_of_date=fx_as_of_date,
                     ),
                     "salary_premium_vs_slice": premium,
                     "co_occurring_skills": pairs,
@@ -782,22 +933,22 @@ def build_market_tools(
                     ),
                 }
 
-            stats = await get_top_skill_stats(
-                pool,
-                country_code=cc,
-                role_family=rf,
-                category=cat,
-                limit=clamped_limit,
-            )
-            rising = await get_rising_skill_stats(
-                pool,
-                country_code=cc,
-                role_family=rf,
-                category=cat,
-                limit=5,
-            )
-            snapshot_head = await get_snapshot_series(
-                pool, country_code=cc, role_family=rf, limit=1
+            stats, rising, snapshot_head = await asyncio.gather(
+                get_top_skill_stats(
+                    pool,
+                    country_code=cc,
+                    role_family=rf,
+                    category=cat,
+                    limit=clamped_limit,
+                ),
+                get_rising_skill_stats(
+                    pool,
+                    country_code=cc,
+                    role_family=rf,
+                    category=cat,
+                    limit=5,
+                ),
+                get_snapshot_series(pool, country_code=cc, role_family=rf, limit=1),
             )
             return {
                 "ok": True,
@@ -813,7 +964,11 @@ def build_market_tools(
                         "trend_delta_pct": s.trend_delta_pct,
                         "remote_share": s.remote_share,
                         "salary_sample_size": s.salary_sample_size,
-                        "salary_usd_median": s.salary_usd_median,
+                        "salary_usd_median": (
+                            s.salary_usd_median
+                            if s.salary_sample_size >= min_salary_sample
+                            else None
+                        ),
                     }
                     for s in stats
                 ],
@@ -839,11 +994,13 @@ def build_market_tools(
         query: str | None = None,
         skills: list[str] | None = None,
         role_family: str | None = None,
+        company_name: str | None = None,
         country_code: str | None = None,
         city: str | None = None,
         work_mode: str | None = None,
         seniority: str | None = None,
         salary_only: bool = False,
+        sort_by: str = "recent",
         limit: int = 10,
     ) -> dict[str, Any]:
         """Search active indexed job postings for concrete examples, employers, pay bands, and URLs.
@@ -851,12 +1008,14 @@ def build_market_tools(
         Args:
             query: Optional full-text search query, e.g. 'FastAPI' or 'platform engineer'.
             skills: Optional list of required skills (canonicalized automatically).
-            role_family: Optional canonical role family filter.
-            country_code: Optional 2-letter ISO country code, e.g. 'GB', 'US'.
+            role_family: Optional canonical role family or shorthand filter.
+            company_name: Optional employer name filter (case-insensitive substring match).
+            country_code: Optional 2-letter ISO country code, country name, or 'UNKNOWN'.
             city: Optional city filter, e.g. 'London'.
             work_mode: Optional work mode ('remote', 'hybrid', 'onsite').
             seniority: Optional seniority ('intern', 'entry', 'mid', 'senior', 'lead', 'executive').
             salary_only: If True, return only postings with USD-normalized salary data.
+            sort_by: Ordering ('recent' for newest first, 'salary_desc' for highest USD pay first).
             limit: Max postings to return (1 to 20, default 10).
         """
         cc, cc_err = _normalize_country_filter(country_code)
@@ -879,6 +1038,12 @@ def build_market_tools(
         if sen_err:
             return {"ok": False, "error": sen_err}
 
+        resolved_sort, sort_err = _normalize_optional_enum(
+            sort_by or "recent", allowed=VALID_SORT_BY, field_name="sort_by"
+        )
+        if sort_err or resolved_sort is None:
+            return {"ok": False, "error": sort_err or "Invalid sort_by."}
+
         canonical_skills: list[str] | None = None
         if skills:
             cleaned = [
@@ -893,11 +1058,17 @@ def build_market_tools(
             country_code=cc,
             role_family=rf,
             query=query,
+            company_name=company_name,
             city=city,
             work_mode=wm,
             seniority=sen,
             skills=canonical_skills,
             salary_only=salary_only,
+        )
+        order_sql = (
+            "salary_annual_usd_mid DESC NULLS LAST, posted_at DESC NULLS LAST, first_seen_at DESC"
+            if resolved_sort == "salary_desc"
+            else "posted_at DESC NULLS LAST, first_seen_at DESC"
         )
 
         sql = f"""
@@ -922,17 +1093,16 @@ def build_market_tools(
             url,
             source,
             source_refs,
-            COUNT(*) OVER()::INTEGER AS total_matches
+            COUNT(*) OVER()::INTEGER AS total_matches,
+            min_years_experience
         FROM job_postings
         WHERE {where_sql}
-        ORDER BY posted_at DESC NULLS LAST, first_seen_at DESC
+        ORDER BY {order_sql}
         LIMIT %s
         """
 
         try:
-            async with pool.connection() as conn, conn.cursor() as cur:
-                await cur.execute(sql, [*params, clamped_limit])
-                rows = list(await cur.fetchall())
+            rows = await _fetch_all(pool, sql, [*params, clamped_limit])
         except Exception:
             logger.exception("search_indexed_jobs failed")
             return {"ok": False, "error": "Failed to search indexed job postings."}
@@ -951,6 +1121,9 @@ def build_market_tools(
                     "country_code": row[4],
                     "work_mode": row[5],
                     "seniority": row[6],
+                    "min_years_experience": (
+                        int(row[21]) if len(row) > 21 and row[21] is not None else None
+                    ),
                     "role_family": row[7],
                     "skills": list(row[8] or [])[:8],
                     "salary_min": float(row[9]) if row[9] is not None else None,
@@ -974,11 +1147,15 @@ def build_market_tools(
                 "query": query,
                 "skills": canonical_skills,
                 "role_family": rf,
+                "company_name": company_name.strip()
+                if company_name and company_name.strip()
+                else None,
                 "country_code": cc,
                 "city": city,
                 "work_mode": wm,
                 "seniority": sen,
                 "salary_only": salary_only,
+                "sort_by": resolved_sort,
             },
             "jobs": jobs,
             "attribution_sources": _extract_attributions_from_refs(raw_refs),

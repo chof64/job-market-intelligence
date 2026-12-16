@@ -249,21 +249,29 @@ _LOCATION_PREFIX_NOISE_RE = re.compile(
     r"^(?:remote|hybrid|on-?site)\s*[-:/|]\s*",
     re.IGNORECASE,
 )
-_LOCATION_PARENS_RE = re.compile(r"\s*\([^)]*\)")
+_LOCATION_PARENS_RE = re.compile(r"\s*\(([^)]*)\)")
 
-_HYBRID_RE = re.compile(
-    r"\bhybrid\b"
+_HYBRID_LOCATION_RE = re.compile(r"\bhybrid\b|\bpart(?:ially)?\s+remote\b", re.IGNORECASE)
+_REMOTE_LOCATION_RE = re.compile(
+    r"\b(?:fully|100%|completely|entirely)\s+remote\b"
+    r"|\bremote[- ]first\b|\bremote[- ]only\b|\bwork\s+from\s+(?:anywhere|home)\b|\bremote\b",
+    re.IGNORECASE,
+)
+_HYBRID_DESC_RE = re.compile(
+    r"\bhybrid\s+(?:work(?:ing)?|role|position|schedule|arrangement|policy|environment|setup|office)\b"
+    r"|\b(?:work|working)\s+hybrid\b"
+    r"|\bhybrid\s*[:(]"
     r"|\b[1-4]\s*(?:to|-|–)\s*[2-4]\s*days?\s+(?:a|per)\s+week\s+in(?:\s+the)?\s+office\b"
     r"|\b[1-4]\s*days?\s+(?:a|per)\s+week\s+in(?:\s+the)?\s+office\b"
     r"|\bpart(?:ially)?\s+remote\b",
     re.IGNORECASE,
 )
-_REMOTE_RE = re.compile(
+_REMOTE_DESC_RE = re.compile(
     r"\b(?:fully|100%|completely|entirely)\s+remote\b"
     r"|\bremote[- ]first\b"
     r"|\bremote[- ]only\b"
     r"|\bwork\s+from\s+(?:anywhere|home)\b"
-    r"|\bremote\b",
+    r"|\bremote\s+(?:role|position|job|work(?:ing)?|opportunity|friendly|eligible)\b",
     re.IGNORECASE,
 )
 _ONSITE_RE = re.compile(
@@ -304,6 +312,29 @@ _SENIORITY_TEXT_RULES: tuple[tuple[SeniorityLevel, re.Pattern[str]], ...] = (
 )
 
 
+def resolve_country_alias(value: str | None) -> str | None:
+    """Resolve a country name or common alias (e.g. 'UK', 'Germany') to ISO-2 code."""
+    if not value or not value.strip():
+        return None
+    return _COUNTRY_ALIASES.get(value.strip().casefold())
+
+
+def _resolve_country_from_parts(parts: list[str]) -> str | None:
+    """Resolve ISO-2 country from right-to-left segments, skipping ambiguous state/country codes."""
+    for idx in range(len(parts) - 1, -1, -1):
+        part = parts[idx]
+        lowered = part.casefold()
+        is_country = lowered in _COUNTRY_ALIASES
+        is_state = len(part) == 2 and part.upper() in _US_STATE_CODES and idx > 0
+        if is_country and is_state:
+            continue
+        if is_country:
+            return _COUNTRY_ALIASES[lowered]
+        if is_state:
+            return "US"
+    return None
+
+
 def parse_city_and_country(
     location: str | None,
     *,
@@ -324,15 +355,16 @@ def parse_city_and_country(
     if not location or not location.strip():
         return city, country
 
-    cleaned = _LOCATION_PARENS_RE.sub("", location.strip())
+    raw_stripped = location.strip()
+    paren_segments = [
+        seg.strip()
+        for group in _LOCATION_PARENS_RE.findall(raw_stripped)
+        for seg in re.split(r"[,/|]|\s+-\s+", group)
+        if seg.strip()
+    ]
+    cleaned = _LOCATION_PARENS_RE.sub("", raw_stripped)
     cleaned = _LOCATION_PREFIX_NOISE_RE.sub("", cleaned).strip()
-    if not cleaned:
-        return city, country
-
-    # Split on commas, slashes, pipes, or " - " separators.
-    parts = [p.strip() for p in re.split(r"[,/|]|\s+-\s+", cleaned) if p.strip()]
-    if not parts:
-        return city, country
+    parts = [p.strip() for p in re.split(r"[,/|]|\s+-\s+", cleaned) if p.strip()] if cleaned else []
 
     # 1. Known major cities set the city, but the country still comes from
     #    explicit segments below so "Cambridge, MA, USA" is US, not GB.
@@ -346,29 +378,17 @@ def parse_city_and_country(
             known_country_fallback = known_country
             break
 
-    # 2. Resolve country_code from right-to-left segments (most specific region last).
-    #    Codes that mean both a country and a US state (CA, DE, IL, IN) are
-    #    skipped unless another segment confirms the country: guessing wrong
-    #    also corrupts "$" salary currency via the country default.
+    # 2. Resolve country_code from right-to-left segments (most specific region last),
+    #    falling back to parenthesized geography (e.g. "Remote (UK)") and known city.
     if country is None:
-        for idx in range(len(parts) - 1, -1, -1):
-            part = parts[idx]
-            lowered = part.casefold()
-            is_country = lowered in _COUNTRY_ALIASES
-            is_state = len(part) == 2 and part.upper() in _US_STATE_CODES and idx > 0
-            if is_country and is_state:
-                continue
-            if is_country:
-                country = _COUNTRY_ALIASES[lowered]
-                break
-            if is_state:
-                country = "US"
-                break
+        country = _resolve_country_from_parts(parts)
+        if country is None and paren_segments:
+            country = _resolve_country_from_parts(paren_segments)
         if country is None:
             country = known_country_fallback
 
     # 3. Fallback: first segment is likely a city if it is not a country, state code, or remote tag.
-    if city is None:
+    if city is None and parts:
         first = parts[0]
         first_lower = first.casefold()
         if (
@@ -388,23 +408,30 @@ def extract_work_mode_from_text(
     *,
     location: str | None = None,
 ) -> WorkMode:
-    """Infer WorkMode from description text and location when source metadata is unknown."""
-    haystack = "\n".join(part for part in (location or "", description_text) if part)
-    if not haystack:
+    """Infer WorkMode from location and description text when source metadata is unknown."""
+    if location and location.strip():
+        if _HYBRID_LOCATION_RE.search(location):
+            return "hybrid"
+        if _ONSITE_RE.search(location):
+            return "onsite"
+        if _REMOTE_LOCATION_RE.search(location):
+            return "remote"
+
+    if not description_text:
         return "unknown"
-    if _HYBRID_RE.search(haystack):
+    # Description prose uses work-arrangement phrasing so technical terms like
+    # "hybrid cloud" or "remote servers" do not misclassify postings.
+    if _HYBRID_DESC_RE.search(description_text):
         return "hybrid"
-    # Onsite before remote so denials ("not remote", "non-remote") still win
-    # now that the remote pattern also matches the bare word.
-    if _ONSITE_RE.search(haystack):
+    if _ONSITE_RE.search(description_text):
         return "onsite"
-    if _REMOTE_RE.search(haystack):
+    if _REMOTE_DESC_RE.search(description_text):
         return "remote"
     return "unknown"
 
 
 def extract_min_years_experience(description_text: str) -> int | None:
-    """Extract the minimum required years of experience mentioned in a posting."""
+    """Extract the primary minimum years of experience required by a posting."""
     if not description_text:
         return None
 
@@ -425,7 +452,9 @@ def extract_min_years_experience(description_text: str) -> int | None:
 
     if not candidates:
         return None
-    return min(candidates)
+    # Range lower bounds (e.g. "3-5 years" -> 3) are already captured per match;
+    # across multiple requirements (e.g. "6+ yrs backend, 1+ yr K8s"), take the headline max.
+    return max(candidates)
 
 
 def infer_seniority_from_text(
@@ -433,7 +462,12 @@ def infer_seniority_from_text(
     *,
     min_years: int | None = None,
 ) -> SeniorityLevel:
-    """Infer SeniorityLevel from experience requirements or explicit JD cues."""
+    """Infer SeniorityLevel from explicit JD cues first, then experience thresholds."""
+    if description_text:
+        for level, pattern in _SENIORITY_TEXT_RULES:
+            if pattern.search(description_text):
+                return level
+
     if min_years is not None:
         if min_years <= 1:
             return "entry"
@@ -442,10 +476,5 @@ def infer_seniority_from_text(
         if min_years <= 8:
             return "senior"
         return "lead"
-
-    if description_text:
-        for level, pattern in _SENIORITY_TEXT_RULES:
-            if pattern.search(description_text):
-                return level
 
     return "unknown"

@@ -25,13 +25,18 @@ ANALYSIS_SCHEMA_STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS salary_annual_usd_mid NUMERIC(12, 2)",
     "ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS enrichment_version SMALLINT NOT NULL DEFAULT 0",
     "ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS enriched_at TIMESTAMPTZ",
-    "ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS needs_llm_augmentation BOOLEAN NOT NULL DEFAULT FALSE",
-    "ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS llm_enrichment_version SMALLINT NOT NULL DEFAULT 0",
-    "ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS llm_enriched_at TIMESTAMPTZ",
     "ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS expired_at TIMESTAMPTZ",
     """
     CREATE INDEX IF NOT EXISTS idx_job_postings_enrichment_queue
         ON job_postings (enrichment_version, id)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_job_postings_fx_retry
+        ON job_postings (id)
+        WHERE salary_annual_usd_mid IS NULL
+          AND (salary_min IS NOT NULL OR salary_max IS NOT NULL)
+          AND salary_currency IS NOT NULL
+          AND salary_period IS NOT NULL
     """,
     """
     CREATE INDEX IF NOT EXISTS idx_job_postings_role_family_active
@@ -42,11 +47,6 @@ ANALYSIS_SCHEMA_STATEMENTS: tuple[str, ...] = (
     CREATE INDEX IF NOT EXISTS idx_job_postings_salary_usd_active
         ON job_postings (salary_annual_usd_mid)
         WHERE is_active AND salary_annual_usd_mid IS NOT NULL
-    """,
-    """
-    CREATE INDEX IF NOT EXISTS idx_job_postings_llm_queue
-        ON job_postings (id)
-        WHERE is_active AND needs_llm_augmentation AND llm_enriched_at IS NULL
     """,
     """
     CREATE TABLE IF NOT EXISTS fx_rates (
@@ -148,18 +148,17 @@ SELECT
 FROM job_postings
 WHERE id > %s
   AND (
-      enriched_at IS NULL
-      OR enrichment_version < %s
+      enrichment_version < %s
       -- Retry pay that previously failed dollar conversion only when fresh
       -- exchange rates arrived after the last try (and the row names a money
-      -- type and period, without which no rate can ever fix it). Otherwise
-      -- hopeless rows would match every cycle and stall the queue.
+      -- type and period, without which no rate can ever fix it). Backed by
+      -- idx_job_postings_fx_retry so empty hourly polls stay index-only.
       OR (
           salary_annual_usd_mid IS NULL
           AND (salary_min IS NOT NULL OR salary_max IS NOT NULL)
           AND salary_currency IS NOT NULL
           AND salary_period IS NOT NULL
-          AND enriched_at < (SELECT MAX(fetched_at) FROM fx_rates)
+          AND (enriched_at IS NULL OR enriched_at < (SELECT MAX(fetched_at) FROM fx_rates))
       )
   )
 ORDER BY id ASC
@@ -208,16 +207,54 @@ SET skills = %(skills)s,
         THEN COALESCE(%(salary_period)s, job_postings.salary_period)
         ELSE job_postings.salary_period
     END,
-    salary_source = COALESCE(
-        NULLIF(job_postings.salary_source, ''),
-        %(salary_source)s
-    ),
-    salary_annual_usd_min = %(salary_annual_usd_min)s,
-    salary_annual_usd_max = %(salary_annual_usd_max)s,
-    salary_annual_usd_mid = %(salary_annual_usd_mid)s,
-    enrichment_version = %(enrichment_version)s,
-    enriched_at = NOW(),
-    needs_llm_augmentation = %(needs_llm_augmentation)s
+    salary_source = CASE
+        WHEN (job_postings.salary_min IS NULL AND job_postings.salary_max IS NULL)
+          OR (
+              job_postings.salary_min IS NOT DISTINCT FROM %(salary_min)s
+              AND job_postings.salary_max IS NOT DISTINCT FROM %(salary_max)s
+          )
+        THEN COALESCE(NULLIF(job_postings.salary_source, ''), %(salary_source)s)
+        ELSE job_postings.salary_source
+    END,
+    salary_annual_usd_min = CASE
+        WHEN (job_postings.salary_min IS NULL AND job_postings.salary_max IS NULL)
+          OR (
+              job_postings.salary_min IS NOT DISTINCT FROM %(salary_min)s
+              AND job_postings.salary_max IS NOT DISTINCT FROM %(salary_max)s
+          )
+        THEN %(salary_annual_usd_min)s
+        ELSE job_postings.salary_annual_usd_min
+    END,
+    salary_annual_usd_max = CASE
+        WHEN (job_postings.salary_min IS NULL AND job_postings.salary_max IS NULL)
+          OR (
+              job_postings.salary_min IS NOT DISTINCT FROM %(salary_min)s
+              AND job_postings.salary_max IS NOT DISTINCT FROM %(salary_max)s
+          )
+        THEN %(salary_annual_usd_max)s
+        ELSE job_postings.salary_annual_usd_max
+    END,
+    salary_annual_usd_mid = CASE
+        WHEN (job_postings.salary_min IS NULL AND job_postings.salary_max IS NULL)
+          OR (
+              job_postings.salary_min IS NOT DISTINCT FROM %(salary_min)s
+              AND job_postings.salary_max IS NOT DISTINCT FROM %(salary_max)s
+          )
+        THEN %(salary_annual_usd_mid)s
+        ELSE job_postings.salary_annual_usd_mid
+    END,
+    -- If ingestion concurrently wrote a different structured salary between fetch
+    -- and update, keep enrichment_version = 0 so the next cycle converts it.
+    enrichment_version = CASE
+        WHEN (job_postings.salary_min IS NULL AND job_postings.salary_max IS NULL)
+          OR (
+              job_postings.salary_min IS NOT DISTINCT FROM %(salary_min)s
+              AND job_postings.salary_max IS NOT DISTINCT FROM %(salary_max)s
+          )
+        THEN %(enrichment_version)s
+        ELSE 0
+    END,
+    enriched_at = NOW()
 WHERE id = %(posting_id)s
 """
 
@@ -366,7 +403,6 @@ def _enrichment_to_params(update: PostingEnrichmentUpdate) -> dict[str, Any]:
         "salary_annual_usd_max": update.salary_annual_usd_max,
         "salary_annual_usd_mid": update.salary_annual_usd_mid,
         "enrichment_version": update.enrichment_version,
-        "needs_llm_augmentation": update.needs_llm_augmentation,
     }
 
 

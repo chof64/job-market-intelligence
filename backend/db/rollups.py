@@ -32,6 +32,7 @@ ROLLUP_SCHEMA_STATEMENTS: tuple[str, ...] = (
         unknown_work_mode_count INTEGER NOT NULL DEFAULT 0,
         seniority_counts JSONB NOT NULL DEFAULT '{}'::jsonb,
         salary_disclosed_count INTEGER NOT NULL DEFAULT 0,
+        salary_extracted_count INTEGER NOT NULL DEFAULT 0,
         salary_disclosure_rate NUMERIC(6, 4) NOT NULL DEFAULT 0,
         salary_usd_p25 NUMERIC(12, 2),
         salary_usd_median NUMERIC(12, 2),
@@ -44,6 +45,7 @@ ROLLUP_SCHEMA_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (snapshot_date, country_code, role_family)
     )
     """,
+    "ALTER TABLE market_snapshots_daily ADD COLUMN IF NOT EXISTS salary_extracted_count INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE market_snapshots_daily ADD COLUMN IF NOT EXISTS source_attributions JSONB NOT NULL DEFAULT '[]'::jsonb",
     """
     CREATE INDEX IF NOT EXISTS idx_market_snapshots_slice_date
@@ -144,6 +146,8 @@ WHERE jp.source_key = sched.source_key
 """
 
 # Aggregate snapshot metrics across (country, role), (country), (role), and global ('ALL', 'ALL').
+# Inflow counts (new_postings_7d/30d) include postings expired within the window so a 14-day
+# active TTL never truncates 30-day hiring velocity.
 QUERY_SNAPSHOT_AGGREGATES_SQL = """
 WITH base AS (
     SELECT
@@ -154,21 +158,23 @@ WITH base AS (
         work_mode,
         seniority,
         salary_annual_usd_mid,
+        salary_source,
         COALESCE(posted_at, first_seen_at) AS effective_posted_at,
         expired_at
     FROM job_postings
     WHERE is_active = TRUE
        OR (expired_at IS NOT NULL AND expired_at >= NOW() - INTERVAL '7 days')
+       OR COALESCE(posted_at, first_seen_at) >= NOW() - INTERVAL '30 days'
 )
 SELECT
     CASE WHEN GROUPING(country_bucket) = 1 THEN 'ALL' ELSE country_bucket END AS country_code,
     CASE WHEN GROUPING(role_bucket) = 1 THEN 'ALL' ELSE role_bucket END AS role_family,
     COUNT(*) FILTER (WHERE is_active)::INTEGER AS active_postings,
     COUNT(*) FILTER (
-        WHERE is_active AND effective_posted_at >= NOW() - INTERVAL '7 days'
+        WHERE effective_posted_at >= NOW() - INTERVAL '7 days'
     )::INTEGER AS new_postings_7d,
     COUNT(*) FILTER (
-        WHERE is_active AND effective_posted_at >= NOW() - INTERVAL '30 days'
+        WHERE effective_posted_at >= NOW() - INTERVAL '30 days'
     )::INTEGER AS new_postings_30d,
     COUNT(*) FILTER (
         WHERE NOT is_active AND expired_at >= NOW() - INTERVAL '7 days'
@@ -196,7 +202,12 @@ SELECT
         FILTER (WHERE is_active AND salary_annual_usd_mid IS NOT NULL) AS salary_usd_p75,
     PERCENTILE_CONT(0.50) WITHIN GROUP (
         ORDER BY GREATEST(EXTRACT(EPOCH FROM (NOW() - effective_posted_at)) / 86400.0, 0)
-    ) FILTER (WHERE is_active) AS median_days_open
+    ) FILTER (WHERE is_active) AS median_days_open,
+    COUNT(*) FILTER (
+        WHERE is_active
+          AND salary_annual_usd_mid IS NOT NULL
+          AND salary_source = 'extracted'
+    )::INTEGER AS salary_extracted_count
 FROM base
 GROUP BY GROUPING SETS (
     (country_bucket, role_bucket),
@@ -207,24 +218,28 @@ GROUP BY GROUPING SETS (
 """
 
 QUERY_SKILL_AGGREGATES_SQL = """
-WITH active_skills AS (
+WITH skill_rows AS (
     SELECT
         COALESCE(NULLIF(jp.country_code, ''), 'UNKNOWN') AS country_bucket,
         COALESCE(NULLIF(jp.role_family, ''), 'other') AS role_bucket,
         s.skill,
+        jp.is_active,
         jp.work_mode,
         jp.salary_annual_usd_mid,
         COALESCE(jp.posted_at, jp.first_seen_at) AS effective_posted_at
     FROM job_postings AS jp
     CROSS JOIN LATERAL unnest(jp.skills) AS s(skill)
-    WHERE jp.is_active = TRUE
+    WHERE (
+        jp.is_active = TRUE
+        OR COALESCE(jp.posted_at, jp.first_seen_at) >= NOW() - INTERVAL '14 days'
+    )
       AND s.skill <> ''
 )
 SELECT
     CASE WHEN GROUPING(country_bucket) = 1 THEN 'ALL' ELSE country_bucket END AS country_code,
     CASE WHEN GROUPING(role_bucket) = 1 THEN 'ALL' ELSE role_bucket END AS role_family,
     skill,
-    COUNT(*)::INTEGER AS posting_count,
+    COUNT(*) FILTER (WHERE is_active)::INTEGER AS posting_count,
     COUNT(*) FILTER (
         WHERE effective_posted_at >= NOW() - INTERVAL '7 days'
     )::INTEGER AS recent_7d_count,
@@ -232,21 +247,24 @@ SELECT
         WHERE effective_posted_at >= NOW() - INTERVAL '14 days'
           AND effective_posted_at < NOW() - INTERVAL '7 days'
     )::INTEGER AS prev_7d_count,
-    COUNT(*) FILTER (WHERE work_mode = 'remote')::INTEGER AS remote_count,
-    COUNT(*) FILTER (WHERE salary_annual_usd_mid IS NOT NULL)::INTEGER AS salary_sample_size,
+    COUNT(*) FILTER (WHERE is_active AND work_mode = 'remote')::INTEGER AS remote_count,
+    COUNT(*) FILTER (
+        WHERE is_active AND salary_annual_usd_mid IS NOT NULL
+    )::INTEGER AS salary_sample_size,
     PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY salary_annual_usd_mid)
-        FILTER (WHERE salary_annual_usd_mid IS NOT NULL) AS salary_usd_p25,
+        FILTER (WHERE is_active AND salary_annual_usd_mid IS NOT NULL) AS salary_usd_p25,
     PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY salary_annual_usd_mid)
-        FILTER (WHERE salary_annual_usd_mid IS NOT NULL) AS salary_usd_median,
+        FILTER (WHERE is_active AND salary_annual_usd_mid IS NOT NULL) AS salary_usd_median,
     PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY salary_annual_usd_mid)
-        FILTER (WHERE salary_annual_usd_mid IS NOT NULL) AS salary_usd_p75
-FROM active_skills
+        FILTER (WHERE is_active AND salary_annual_usd_mid IS NOT NULL) AS salary_usd_p75
+FROM skill_rows
 GROUP BY GROUPING SETS (
     (country_bucket, role_bucket, skill),
     (country_bucket, skill),
     (role_bucket, skill),
     (skill)
 )
+HAVING COUNT(*) FILTER (WHERE is_active) > 0
 """
 
 QUERY_SKILL_PAIR_AGGREGATES_SQL = """
@@ -263,21 +281,48 @@ WITH active_pairs AS (
       AND s1.skill < s2.skill
       AND s1.skill <> ''
       AND s2.skill <> ''
+),
+grouped AS (
+    SELECT
+        CASE WHEN GROUPING(country_bucket) = 1 THEN 'ALL' ELSE country_bucket END AS country_code,
+        CASE WHEN GROUPING(role_bucket) = 1 THEN 'ALL' ELSE role_bucket END AS role_family,
+        skill_a,
+        skill_b,
+        COUNT(*)::INTEGER AS co_posting_count
+    FROM active_pairs
+    GROUP BY GROUPING SETS (
+        (country_bucket, role_bucket, skill_a, skill_b),
+        (country_bucket, skill_a, skill_b),
+        (role_bucket, skill_a, skill_b),
+        (skill_a, skill_b)
+    )
+    HAVING COUNT(*) >= %s
+),
+ranked AS (
+    SELECT
+        country_code,
+        role_family,
+        skill_a,
+        skill_b,
+        co_posting_count,
+        ROW_NUMBER() OVER (
+            PARTITION BY country_code, role_family, skill_a
+            ORDER BY co_posting_count DESC, skill_b ASC
+        ) AS rn_a,
+        ROW_NUMBER() OVER (
+            PARTITION BY country_code, role_family, skill_b
+            ORDER BY co_posting_count DESC, skill_a ASC
+        ) AS rn_b
+    FROM grouped
 )
 SELECT
-    CASE WHEN GROUPING(country_bucket) = 1 THEN 'ALL' ELSE country_bucket END AS country_code,
-    CASE WHEN GROUPING(role_bucket) = 1 THEN 'ALL' ELSE role_bucket END AS role_family,
+    country_code,
+    role_family,
     skill_a,
     skill_b,
-    COUNT(*)::INTEGER AS co_posting_count
-FROM active_pairs
-GROUP BY GROUPING SETS (
-    (country_bucket, role_bucket, skill_a, skill_b),
-    (country_bucket, skill_a, skill_b),
-    (role_bucket, skill_a, skill_b),
-    (skill_a, skill_b)
-)
-HAVING COUNT(*) >= %s
+    co_posting_count
+FROM ranked
+WHERE rn_a <= %s OR rn_b <= %s
 """
 
 QUERY_EMPLOYER_AGGREGATES_SQL = """
@@ -285,6 +330,7 @@ WITH base AS (
     SELECT
         COALESCE(NULLIF(country_code, ''), 'UNKNOWN') AS country_bucket,
         COALESCE(NULLIF(role_family, ''), 'other') AS role_bucket,
+        is_active,
         company_name,
         work_mode,
         salary_annual_usd_mid,
@@ -292,18 +338,21 @@ WITH base AS (
         skills
     FROM job_postings
     WHERE is_active = TRUE
+       OR COALESCE(posted_at, first_seen_at) >= NOW() - INTERVAL '30 days'
 ),
 grouped AS (
     SELECT
         CASE WHEN GROUPING(country_bucket) = 1 THEN 'ALL' ELSE country_bucket END AS country_code,
         CASE WHEN GROUPING(role_bucket) = 1 THEN 'ALL' ELSE role_bucket END AS role_family,
         company_name,
-        COUNT(*)::INTEGER AS active_postings,
+        COUNT(*) FILTER (WHERE is_active)::INTEGER AS active_postings,
         COUNT(*) FILTER (
             WHERE effective_posted_at >= NOW() - INTERVAL '30 days'
         )::INTEGER AS new_postings_30d,
-        COUNT(*) FILTER (WHERE work_mode = 'remote')::INTEGER AS remote_count,
-        COUNT(*) FILTER (WHERE salary_annual_usd_mid IS NOT NULL)::INTEGER AS salary_disclosed_count
+        COUNT(*) FILTER (WHERE is_active AND work_mode = 'remote')::INTEGER AS remote_count,
+        COUNT(*) FILTER (
+            WHERE is_active AND salary_annual_usd_mid IS NOT NULL
+        )::INTEGER AS salary_disclosed_count
     FROM base
     GROUP BY GROUPING SETS (
         (country_bucket, role_bucket, company_name),
@@ -311,6 +360,7 @@ grouped AS (
         (role_bucket, company_name),
         (company_name)
     )
+    HAVING COUNT(*) FILTER (WHERE is_active) > 0
 ),
 ranked AS (
     SELECT
@@ -346,7 +396,8 @@ employer_skills AS (
         ) AS skill_rn
     FROM top_employers AS te
     JOIN base AS b
-      ON b.company_name = te.company_name
+      ON b.is_active = TRUE
+     AND b.company_name = te.company_name
      AND (te.country_code = 'ALL' OR b.country_bucket = te.country_code)
      AND (te.role_family = 'ALL' OR b.role_bucket = te.role_family)
     CROSS JOIN LATERAL unnest(b.skills) AS s(skill)
@@ -428,6 +479,7 @@ INSERT INTO market_snapshots_daily (
     unknown_work_mode_count,
     seniority_counts,
     salary_disclosed_count,
+    salary_extracted_count,
     salary_disclosure_rate,
     salary_usd_p25,
     salary_usd_median,
@@ -452,6 +504,7 @@ INSERT INTO market_snapshots_daily (
     %(unknown_work_mode_count)s,
     %(seniority_counts)s::jsonb,
     %(salary_disclosed_count)s,
+    %(salary_extracted_count)s,
     %(salary_disclosure_rate)s,
     %(salary_usd_p25)s,
     %(salary_usd_median)s,
@@ -474,6 +527,7 @@ ON CONFLICT (snapshot_date, country_code, role_family) DO UPDATE SET
     unknown_work_mode_count = EXCLUDED.unknown_work_mode_count,
     seniority_counts = EXCLUDED.seniority_counts,
     salary_disclosed_count = EXCLUDED.salary_disclosed_count,
+    salary_extracted_count = EXCLUDED.salary_extracted_count,
     salary_disclosure_rate = EXCLUDED.salary_disclosure_rate,
     salary_usd_p25 = EXCLUDED.salary_usd_p25,
     salary_usd_median = EXCLUDED.salary_usd_median,
@@ -601,7 +655,8 @@ SELECT
     hiring_outlook,
     hiring_outlook_reason,
     source_attributions,
-    computed_at
+    computed_at,
+    salary_extracted_count
 FROM market_snapshots_daily
 WHERE country_code = %s
   AND role_family = %s
@@ -758,6 +813,7 @@ def _snapshot_to_params(snap: MarketSnapshotDaily) -> dict[str, Any]:
         "unknown_work_mode_count": snap.unknown_work_mode_count,
         "seniority_counts": json.dumps(snap.seniority_counts),
         "salary_disclosed_count": snap.salary_disclosed_count,
+        "salary_extracted_count": snap.salary_extracted_count,
         "salary_disclosure_rate": snap.salary_disclosure_rate,
         "salary_usd_p25": snap.salary_usd_p25,
         "salary_usd_median": snap.salary_usd_median,
@@ -849,6 +905,7 @@ def _decode_snapshot_row(row: tuple[Any, ...]) -> MarketSnapshotDaily:
         unknown_work_mode_count=int(row[11]),
         seniority_counts=seniority_counts,
         salary_disclosed_count=int(row[13]),
+        salary_extracted_count=int(row[23] or 0) if len(row) > 23 else 0,
         salary_disclosure_rate=float(row[14]),
         salary_usd_p25=float(row[15]) if row[15] is not None else None,
         salary_usd_median=float(row[16]) if row[16] is not None else None,
@@ -935,10 +992,14 @@ async def query_skill_pair_aggregates(
     pool: AsyncConnectionPool,
     *,
     min_pair_count: int = 3,
+    max_pairs_per_skill: int = 20,
 ) -> list[tuple[Any, ...]]:
-    """Run the GROUPING SETS skill co-occurrence query."""
+    """Run the GROUPING SETS skill co-occurrence query capped per skill."""
     async with pool.connection() as conn, conn.cursor() as cur:
-        await cur.execute(QUERY_SKILL_PAIR_AGGREGATES_SQL, (min_pair_count,))
+        await cur.execute(
+            QUERY_SKILL_PAIR_AGGREGATES_SQL,
+            (min_pair_count, max_pairs_per_skill, max_pairs_per_skill),
+        )
         return list(await cur.fetchall())
 
 

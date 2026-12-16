@@ -60,6 +60,16 @@ def test_confidence_and_hiring_outlook_classifications() -> None:
     assert "24 employers" in reason_hard
     assert "83% senior/lead" in reason_hard
 
+    # Under a 14-day active TTL, hard_to_fill remains reachable when seniority,
+    # employer breadth, and median_days_open >= 8 days align.
+    outlook_hard_14d, _ = compute_hiring_outlook(
+        active_postings=25,
+        unique_employers=18,
+        seniority_counts={"mid": 6, "senior": 14, "lead": 5},
+        median_days_open=9.5,
+    )
+    assert outlook_hard_14d == "hard_to_fill"
+
 
 def test_build_rollup_records_enforces_sample_thresholds_and_math() -> None:
     snap_date = date(2026, 12, 15)
@@ -115,6 +125,7 @@ def test_build_rollup_records_enforces_sample_thresholds_and_math() -> None:
             115000.0,
             140000.0,
             10.0,
+            7,
         ),
     ]
     snaps = build_snapshot_records(raw_snapshots, snapshot_date=snap_date, min_salary_sample=5)
@@ -124,6 +135,7 @@ def test_build_rollup_records_enforces_sample_thresholds_and_math() -> None:
     assert gb_be.salary_disclosure_rate == 0.15
     assert gb_be.salary_usd_median is None
     assert snaps[1].salary_usd_median == 115000.0
+    assert snaps[1].salary_extracted_count == 7
 
     slice_totals = {(s.country_code, s.role_family): s.active_postings for s in snaps}
     raw_skills = [

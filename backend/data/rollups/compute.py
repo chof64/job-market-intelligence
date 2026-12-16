@@ -56,9 +56,9 @@ def compute_hiring_outlook(
 
     pressure = 0
     if median_days_open is not None:
-        if median_days_open >= 21.0:
+        if median_days_open >= 14.0:
             pressure += 2
-        elif median_days_open >= 10.0:
+        elif median_days_open >= 8.0:
             pressure += 1
 
     if known_seniority >= 5 and senior_share >= 0.60:
@@ -69,7 +69,7 @@ def compute_hiring_outlook(
 
     if (
         median_days_open is not None
-        and median_days_open <= 5.0
+        and median_days_open <= 3.0
         and (known_seniority < 5 or senior_share < 0.45)
     ):
         pressure -= 1
@@ -172,6 +172,7 @@ def build_snapshot_records(
             p25 = median = p75 = None
 
         median_days_open = _round_optional(row[22])
+        salary_extracted_count = int(row[23] or 0) if len(row) > 23 else 0
         outlook, reason = compute_hiring_outlook(
             active_postings=active_postings,
             unique_employers=unique_employers,
@@ -195,6 +196,7 @@ def build_snapshot_records(
                 unknown_work_mode_count=unknown_work_mode_count,
                 seniority_counts=seniority_counts,
                 salary_disclosed_count=salary_disclosed_count,
+                salary_extracted_count=min(salary_extracted_count, salary_disclosed_count),
                 salary_disclosure_rate=disclosure_rate,
                 salary_usd_p25=p25,
                 salary_usd_median=median,

@@ -65,10 +65,9 @@ def test_enrich_posting_extracts_jd_salary_and_normalizes_to_usd() -> None:
     assert update.salary_annual_usd_max == 125000.0
     assert update.salary_annual_usd_mid == 112500.0
     assert update.enrichment_version == CURRENT_ENRICHMENT_VERSION
-    assert update.needs_llm_augmentation is False
 
 
-def test_enrich_posting_preserves_structured_salary_and_flags_llm_candidates() -> None:
+def test_enrich_posting_preserves_structured_salary_over_text_mentions() -> None:
     structured = _posting(
         2,
         title="Operations Specialist",
@@ -91,14 +90,8 @@ def test_enrich_posting_preserves_structured_salary_and_flags_llm_candidates() -
     assert update.salary_annual_usd_min == 44000.0
     assert update.salary_annual_usd_max == 55000.0
     assert update.salary_annual_usd_mid == 49500.0
-    # Substantial description with role_family='other' and no extracted skills => queued for LLM.
     assert update.role_family == "other"
     assert update.skills == []
-    assert update.needs_llm_augmentation is True
-
-    # Short descriptions are not queued for LLM augmentation.
-    short_other = _posting(3, title="Coordinator", description_text="Short note.", tags=[])
-    assert enrich_posting(short_other).needs_llm_augmentation is False
 
 
 def test_run_enrichment_cycle_paginates_batches_and_schedules_backlog_continuation(
@@ -167,6 +160,7 @@ def test_run_enrichment_cycle_paginates_batches_and_schedules_backlog_continuati
     assert result.batches_processed == 2
     assert result.rows_scanned == 4
     assert result.rows_updated == 4
+    assert result.has_more_backlog is True
     assert after_ids == [0, 20, 40]
     assert limits == [2, 2, 1]
     assert len(applied_batches) == 2
@@ -228,6 +222,7 @@ def test_run_enrichment_cycle_skips_backlog_when_queue_exactly_filled(
         )
     )
     assert result.status == "completed"
+    assert result.has_more_backlog is False
     assert result.next_run_at == now + timedelta(seconds=3600.0)
 
 
@@ -386,10 +381,11 @@ def test_analysis_scheduler_wakes_early_on_trigger_now(monkeypatch: MonkeyPatch)
     assert rollup_forces[:2] == [False, False]
 
 
-def test_analysis_scheduler_forces_rollups_after_enrichment_updates(
+def test_analysis_scheduler_forces_rollups_only_after_backlog_clears(
     monkeypatch: MonkeyPatch,
 ) -> None:
     rollup_calls: list[bool] = []
+    backlog_flag = [True]
 
     async def fake_due_with_updates(pool: Any, **kwargs: Any) -> tuple[AnalysisRunResult, float]:
         _ = (pool, kwargs)
@@ -401,8 +397,9 @@ def test_analysis_scheduler_forces_rollups_after_enrichment_updates(
                 rows_scanned=10,
                 rows_updated=10,
                 batches_processed=1,
+                has_more_backlog=backlog_flag[0],
             ),
-            3600.0,
+            60.0 if backlog_flag[0] else 3600.0,
         )
 
     async def fake_due_rollups(
@@ -417,11 +414,14 @@ def test_analysis_scheduler_forces_rollups_after_enrichment_updates(
 
     async def run() -> None:
         scheduler = MarketAnalysisScheduler(None, enrich_interval_seconds=3600.0)  # type: ignore[arg-type]
-        _res, wait_seconds = await scheduler._run_cycle(force=False)
-        assert wait_seconds == pytest.approx(3600.0)
+        _res, wait_backlog = await scheduler._run_cycle(force=False)
+        assert wait_backlog == pytest.approx(60.0)
+        backlog_flag[0] = False
+        _res2, wait_done = await scheduler._run_cycle(force=False)
+        assert wait_done == pytest.approx(3600.0)
 
     asyncio.run(run())
-    assert rollup_calls == [True]
+    assert rollup_calls == [False, True]
 
 
 def test_ingestion_scheduler_triggers_callback_only_when_postings_upserted(

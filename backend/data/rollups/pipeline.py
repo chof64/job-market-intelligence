@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from psycopg_pool import AsyncConnectionPool
 
 from data.clock import ensure_utc as _ensure_utc
+from data.clock import remaining_schedule_wait_seconds
 from data.clock import utcnow as _utcnow
 from data.ingest import compute_failure_backoff_seconds
 from data.rollups.compute import (
@@ -236,16 +237,16 @@ async def run_due_rollups(
     if not force:
         schedule = await get_analysis_schedule(pool, ROLLUPS_JOB_KEY)
         if schedule is not None:
-            due_at = _ensure_utc(schedule.next_run_at)
-            if schedule.status == "idle" and schedule.last_success_at is not None:
-                interval_due_at = _ensure_utc(schedule.last_success_at) + timedelta(
-                    seconds=interval_seconds
-                )
-                due_at = min(due_at, interval_due_at)
-
-            remaining = (due_at - now).total_seconds()
-            if remaining > 0:
-                return None, max(MIN_SLEEP_SECONDS, remaining)
+            wait = remaining_schedule_wait_seconds(
+                status=schedule.status,
+                next_run_at=schedule.next_run_at,
+                last_success_at=schedule.last_success_at,
+                interval_seconds=interval_seconds,
+                now=now,
+                min_sleep_seconds=MIN_SLEEP_SECONDS,
+            )
+            if wait is not None:
+                return None, wait
 
     result = await run_rollups_cycle(
         pool,
