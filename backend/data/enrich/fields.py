@@ -260,6 +260,7 @@ _REMOTE_LOCATION_RE = re.compile(
 _HYBRID_DESC_RE = re.compile(
     r"\bhybrid\s+(?:work(?:ing)?|role|position|schedule|arrangement|policy|environment|setup|office)\b"
     r"|\b(?:work|working)\s+hybrid\b"
+    r"|\b(?:work\s+mode|working\s+model|work\s+arrangement|arrangement|location)\s*:\s*hybrid\b"
     r"|\bhybrid\s*[:(]"
     r"|\b[1-4]\s*(?:to|-|–)\s*[2-4]\s*days?\s+(?:a|per)\s+week\s+in(?:\s+the)?\s+office\b"
     r"|\b[1-4]\s*days?\s+(?:a|per)\s+week\s+in(?:\s+the)?\s+office\b"
@@ -271,6 +272,7 @@ _REMOTE_DESC_RE = re.compile(
     r"|\bremote[- ]first\b"
     r"|\bremote[- ]only\b"
     r"|\bwork\s+from\s+(?:anywhere|home)\b"
+    r"|\b(?:work\s+mode|working\s+model|work\s+arrangement|arrangement|location)\s*:\s*remote\b"
     r"|\bremote\s+(?:role|position|job|work(?:ing)?|opportunity|friendly|eligible)\b",
     re.IGNORECASE,
 )
@@ -462,12 +464,7 @@ def infer_seniority_from_text(
     *,
     min_years: int | None = None,
 ) -> SeniorityLevel:
-    """Infer SeniorityLevel from explicit JD cues first, then experience thresholds."""
-    if description_text:
-        for level, pattern in _SENIORITY_TEXT_RULES:
-            if pattern.search(description_text):
-                return level
-
+    """Infer SeniorityLevel from experience thresholds first, then explicit JD cues."""
     if min_years is not None:
         if min_years <= 1:
             return "entry"
@@ -476,5 +473,10 @@ def infer_seniority_from_text(
         if min_years <= 8:
             return "senior"
         return "lead"
+
+    if description_text:
+        for level, pattern in _SENIORITY_TEXT_RULES:
+            if pattern.search(description_text):
+                return level
 
     return "unknown"

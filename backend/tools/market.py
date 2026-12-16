@@ -9,6 +9,7 @@ USD-standardized compensation, and attribution sources; failures return
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable
 from datetime import datetime
 from typing import Any, get_args
 
@@ -221,6 +222,23 @@ def _parse_cached_attributions(raw: Any) -> list[dict[str, str]]:
     return [{str(k): str(v) for k, v in item.items()} for item in parsed if isinstance(item, dict)]
 
 
+MAX_TOOL_DB_CONCURRENCY = 2
+
+
+async def _gather_bounded(
+    *awaitables: Awaitable[Any],
+    max_concurrency: int = MAX_TOOL_DB_CONCURRENCY,
+) -> list[Any]:
+    """Run independent DB reads with bounded per-call pool concurrency."""
+    sem = asyncio.Semaphore(max_concurrency)
+
+    async def _run(coro: Awaitable[Any]) -> Any:
+        async with sem:
+            return await coro
+
+    return list(await asyncio.gather(*(_run(coro) for coro in awaitables)))
+
+
 async def _fetch_one(pool: AsyncConnectionPool, sql: str, params: Any = None) -> Any:
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(sql, params)
@@ -331,8 +349,9 @@ def _build_posting_where(
     seniority: str | None = None,
     skills: list[str] | None = None,
     salary_only: bool = False,
+    active_only: bool = True,
 ) -> tuple[str, list[Any]]:
-    clauses = ["is_active = TRUE"]
+    clauses: list[str] = ["is_active = TRUE"] if active_only else []
     params: list[Any] = []
 
     if country_code == "UNKNOWN":
@@ -366,7 +385,7 @@ def _build_posting_where(
         clauses.append(f"{FTS_EXPR} @@ websearch_to_tsquery('simple', %s)")
         params.append(query.strip())
 
-    return " AND ".join(clauses), params
+    return " AND ".join(clauses) if clauses else "TRUE", params
 
 
 async def _query_live_slice_snapshot(
@@ -381,59 +400,76 @@ async def _query_live_slice_snapshot(
     min_salary_sample: int,
     top_employers_limit: int = 5,
 ) -> dict[str, Any]:
-    where_sql, params = _build_posting_where(
+    slice_where_sql, params = _build_posting_where(
         country_code=country_code,
         role_family=role_family,
         query=query,
         city=city,
         work_mode=work_mode,
         seniority=seniority,
+        active_only=False,
     )
+    active_where_sql = (
+        f"is_active = TRUE AND {slice_where_sql}"
+        if slice_where_sql != "TRUE"
+        else "is_active = TRUE"
+    )
+    inflow_where_sql = (
+        "(is_active = TRUE OR COALESCE(posted_at, first_seen_at) >= NOW() - INTERVAL '30 days')"
+    )
+    if slice_where_sql != "TRUE":
+        inflow_where_sql = f"{inflow_where_sql} AND {slice_where_sql}"
 
+    # Match QUERY_SNAPSHOT_AGGREGATES_SQL: count 7d/30d inflow across both active
+    # and recently expired postings while keeping stock metrics on is_active = TRUE.
     agg_sql = f"""
     SELECT
-        COUNT(*)::INTEGER AS active_postings,
+        COUNT(*) FILTER (WHERE is_active)::INTEGER AS active_postings,
         COUNT(*) FILTER (
             WHERE COALESCE(posted_at, first_seen_at) >= NOW() - INTERVAL '7 days'
         )::INTEGER AS new_postings_7d,
         COUNT(*) FILTER (
             WHERE COALESCE(posted_at, first_seen_at) >= NOW() - INTERVAL '30 days'
         )::INTEGER AS new_postings_30d,
-        COUNT(DISTINCT company_name)::INTEGER AS unique_employers,
-        COUNT(*) FILTER (WHERE work_mode = 'remote')::INTEGER AS remote_count,
-        COUNT(*) FILTER (WHERE work_mode = 'hybrid')::INTEGER AS hybrid_count,
-        COUNT(*) FILTER (WHERE work_mode = 'onsite')::INTEGER AS onsite_count,
-        COUNT(*) FILTER (WHERE work_mode = 'unknown')::INTEGER AS unknown_work_mode_count,
-        COUNT(*) FILTER (WHERE seniority = 'intern')::INTEGER AS sen_intern,
-        COUNT(*) FILTER (WHERE seniority = 'entry')::INTEGER AS sen_entry,
-        COUNT(*) FILTER (WHERE seniority = 'mid')::INTEGER AS sen_mid,
-        COUNT(*) FILTER (WHERE seniority = 'senior')::INTEGER AS sen_senior,
-        COUNT(*) FILTER (WHERE seniority = 'lead')::INTEGER AS sen_lead,
-        COUNT(*) FILTER (WHERE seniority = 'executive')::INTEGER AS sen_executive,
-        COUNT(*) FILTER (WHERE seniority = 'unknown')::INTEGER AS sen_unknown,
-        COUNT(*) FILTER (WHERE salary_annual_usd_mid IS NOT NULL)::INTEGER AS salary_disclosed_count,
+        COUNT(DISTINCT company_name) FILTER (WHERE is_active)::INTEGER AS unique_employers,
+        COUNT(*) FILTER (WHERE is_active AND work_mode = 'remote')::INTEGER AS remote_count,
+        COUNT(*) FILTER (WHERE is_active AND work_mode = 'hybrid')::INTEGER AS hybrid_count,
+        COUNT(*) FILTER (WHERE is_active AND work_mode = 'onsite')::INTEGER AS onsite_count,
+        COUNT(*) FILTER (WHERE is_active AND work_mode = 'unknown')::INTEGER AS unknown_work_mode_count,
+        COUNT(*) FILTER (WHERE is_active AND seniority = 'intern')::INTEGER AS sen_intern,
+        COUNT(*) FILTER (WHERE is_active AND seniority = 'entry')::INTEGER AS sen_entry,
+        COUNT(*) FILTER (WHERE is_active AND seniority = 'mid')::INTEGER AS sen_mid,
+        COUNT(*) FILTER (WHERE is_active AND seniority = 'senior')::INTEGER AS sen_senior,
+        COUNT(*) FILTER (WHERE is_active AND seniority = 'lead')::INTEGER AS sen_lead,
+        COUNT(*) FILTER (WHERE is_active AND seniority = 'executive')::INTEGER AS sen_executive,
+        COUNT(*) FILTER (WHERE is_active AND seniority = 'unknown')::INTEGER AS sen_unknown,
+        COUNT(*) FILTER (
+            WHERE is_active AND salary_annual_usd_mid IS NOT NULL
+        )::INTEGER AS salary_disclosed_count,
         PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY salary_annual_usd_mid)
-            FILTER (WHERE salary_annual_usd_mid IS NOT NULL) AS salary_usd_p25,
+            FILTER (WHERE is_active AND salary_annual_usd_mid IS NOT NULL) AS salary_usd_p25,
         PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY salary_annual_usd_mid)
-            FILTER (WHERE salary_annual_usd_mid IS NOT NULL) AS salary_usd_median,
+            FILTER (WHERE is_active AND salary_annual_usd_mid IS NOT NULL) AS salary_usd_median,
         PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY salary_annual_usd_mid)
-            FILTER (WHERE salary_annual_usd_mid IS NOT NULL) AS salary_usd_p75,
+            FILTER (WHERE is_active AND salary_annual_usd_mid IS NOT NULL) AS salary_usd_p75,
         PERCENTILE_CONT(0.50) WITHIN GROUP (
             ORDER BY GREATEST(
                 EXTRACT(EPOCH FROM (NOW() - COALESCE(posted_at, first_seen_at))) / 86400.0, 0
             )
-        ) AS median_days_open,
+        ) FILTER (WHERE is_active) AS median_days_open,
         COUNT(*) FILTER (
-            WHERE salary_annual_usd_mid IS NOT NULL AND salary_source = 'extracted'
+            WHERE is_active
+              AND salary_annual_usd_mid IS NOT NULL
+              AND salary_source = 'extracted'
         )::INTEGER AS salary_extracted_count
     FROM job_postings
-    WHERE {where_sql}
+    WHERE {inflow_where_sql}
     """
 
     top_skills_sql = f"""
     SELECT s.skill, COUNT(*)::INTEGER AS cnt
     FROM job_postings, LATERAL unnest(skills) AS s(skill)
-    WHERE {where_sql} AND s.skill <> ''
+    WHERE {active_where_sql} AND s.skill <> ''
     GROUP BY s.skill
     ORDER BY cnt DESC, s.skill ASC
     LIMIT 8
@@ -445,7 +481,7 @@ async def _query_live_slice_snapshot(
         COUNT(*)::INTEGER AS cnt,
         COUNT(*) FILTER (WHERE salary_annual_usd_mid IS NOT NULL)::INTEGER AS salary_cnt
     FROM job_postings
-    WHERE {where_sql}
+    WHERE {active_where_sql}
     GROUP BY company_name
     ORDER BY cnt DESC, company_name ASC
     LIMIT %s
@@ -454,7 +490,7 @@ async def _query_live_slice_snapshot(
     attr_sql = f"""
     SELECT DISTINCT ref.value->>'source', ref.value->>'attribution_url'
     FROM job_postings, LATERAL jsonb_each(source_refs) AS ref(key, value)
-    WHERE {where_sql} AND ref.value->>'attribution_url' IS NOT NULL
+    WHERE {active_where_sql} AND ref.value->>'attribution_url' IS NOT NULL
     ORDER BY 1 ASC
     LIMIT 10
     """
@@ -467,7 +503,7 @@ async def _query_live_slice_snapshot(
     attr_rows: list[Any] = []
     fx_as_of_date: str | None = None
     if active_postings > 0:
-        skill_rows, employer_rows, attr_rows, fx_as_of_date = await asyncio.gather(
+        skill_rows, employer_rows, attr_rows, fx_as_of_date = await _gather_bounded(
             _fetch_all(pool, top_skills_sql, params),
             _fetch_all(pool, top_employers_sql, [*params, top_employers_limit]),
             _fetch_all(pool, attr_sql, params),
@@ -584,7 +620,7 @@ def build_market_tools(
         geography vs. falling back to live web search.
         """
         try:
-            counts, country_rows, role_rows, source_rows, meta = await asyncio.gather(
+            counts, country_rows, role_rows, source_rows, meta = await _gather_bounded(
                 _fetch_one(pool, OVERVIEW_COUNTS_SQL),
                 _fetch_all(pool, OVERVIEW_COUNTRIES_SQL),
                 _fetch_all(pool, OVERVIEW_ROLES_SQL),
@@ -706,7 +742,7 @@ def build_market_tools(
                 series = await get_snapshot_series(pool, country_code=cc, role_family=rf, limit=30)
                 if series:
                     latest = series[0]
-                    top_skills, top_employers, fx_as_of_date = await asyncio.gather(
+                    top_skills, top_employers, fx_as_of_date = await _gather_bounded(
                         get_top_skill_stats(pool, country_code=cc, role_family=rf, limit=8),
                         get_top_employers(
                             pool,
@@ -870,7 +906,7 @@ def build_market_tools(
                         ),
                     }
 
-                pairs, top_roles, baseline_series, fx_as_of_date = await asyncio.gather(
+                pairs, top_roles, baseline_series, fx_as_of_date = await _gather_bounded(
                     get_skill_pairs(
                         pool, skill=canonical, country_code=cc, role_family=rf, limit=10
                     ),
@@ -933,7 +969,7 @@ def build_market_tools(
                     ),
                 }
 
-            stats, rising, snapshot_head = await asyncio.gather(
+            stats, rising, snapshot_head = await _gather_bounded(
                 get_top_skill_stats(
                     pool,
                     country_code=cc,

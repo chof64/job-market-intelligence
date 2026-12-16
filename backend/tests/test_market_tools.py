@@ -320,6 +320,29 @@ def test_get_market_snapshot_live_slice_fallback_for_custom_filters() -> None:
     assert res["compensation_usd"]["median"] is None
     assert "suppressed" in res["compensation_usd"]["note"]
     assert "coverage_note" in res
+    # Live slice matches rollup inflow semantics (30d window includes expired rows).
+    agg_sql = pool.cursor.executed[0][0]
+    assert "INTERVAL '30 days'" in agg_sql
+    assert "COUNT(*) FILTER (WHERE is_active)::INTEGER AS active_postings" in agg_sql
+
+
+def test_gather_bounded_limits_concurrent_db_checkouts() -> None:
+    active = 0
+    peak = 0
+
+    async def probe(value: int) -> int:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return value * 2
+
+    results = asyncio.run(
+        market_mod._gather_bounded(probe(1), probe(2), probe(3), probe(4), probe(5))
+    )
+    assert results == [2, 4, 6, 8, 10]
+    assert peak == market_mod.MAX_TOOL_DB_CONCURRENCY
 
 
 def test_get_skill_insights_single_skill_canonicalization_and_leaderboard(

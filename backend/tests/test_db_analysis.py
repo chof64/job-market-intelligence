@@ -151,8 +151,10 @@ def test_apply_posting_enrichments_matches_all_named_sql_params() -> None:
     assert sql == APPLY_POSTING_ENRICHMENT_SQL
     expected_keys = set(_NAMED_PARAM_RE.findall(APPLY_POSTING_ENRICHMENT_SQL))
     assert set(params_list[0].keys()) == expected_keys
-    # Guard against concurrent structured salary overwrites.
+    # Guard against concurrent structured salary overwrites (bounds, currency, period).
     assert "IS NOT DISTINCT FROM %(salary_min)s" in APPLY_POSTING_ENRICHMENT_SQL
+    assert "IS NOT DISTINCT FROM %(salary_currency)s" in APPLY_POSTING_ENRICHMENT_SQL
+    assert "IS NOT DISTINCT FROM %(salary_period)s" in APPLY_POSTING_ENRICHMENT_SQL
 
 
 def test_enrichment_queue_retries_unconverted_pay_only_on_fresh_fx() -> None:

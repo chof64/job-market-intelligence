@@ -159,7 +159,8 @@ _PERK_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT_RE = re.compile(r"[\n.!?;]")
-_CLAUSE_SPLIT_RE = re.compile(r"[\n.!?;,+]|\b(?:plus|and)\b", re.IGNORECASE)
+_SALARY_CLAUSE_SPLIT_RE = re.compile(r"[\n.!?;,+]|\b(?:plus|and)\b", re.IGNORECASE)
+_RANGE_PLUS_SPLIT_RE = re.compile(r"[\n.!?;+]|\bplus\b", re.IGNORECASE)
 
 _SALARY_HINT_BEFORE_RE = re.compile(
     r"\b(?:salary|compensation|pay|package|remuneration|base|ote|rate|day\s+rate|hourly\s+rate|gehalt|vergütung)\b",
@@ -345,14 +346,29 @@ def _evaluate_match(
     ):
         return None
 
-    clause_before = _CLAUSE_SPLIT_RE.split(before)[-1]
-    clause_after = _CLAUSE_SPLIT_RE.split(after)[0]
-    if _PERK_CONTEXT_RE.search(clause_before) or _PERK_CONTEXT_RE.search(clause_after):
+    has_salary_hint = bool(_SALARY_HINT_BEFORE_RE.search(sentence_before))
+    if has_salary_hint:
+        # When an explicit salary label precedes the figure, stop perk checks at
+        # clause boundaries so trailing benefits ("+ health insurance", ", medical coverage")
+        # do not discard the salary.
+        perk_before = _SALARY_CLAUSE_SPLIT_RE.split(before)[-1]
+        perk_after = _SALARY_CLAUSE_SPLIT_RE.split(after)[0]
+    elif val_max is not None:
+        # Unlabelled salary ranges can still be followed by "+ health insurance",
+        # while avoiding splitting compound perks on "and" / ",".
+        perk_before = _RANGE_PLUS_SPLIT_RE.split(before)[-1]
+        perk_after = _RANGE_PLUS_SPLIT_RE.split(after)[0]
+    else:
+        # Unlabelled single figures check the whole sentence so compound perks like
+        # "$20,000 learning and development budget" are rejected cleanly.
+        perk_before = sentence_before
+        perk_after = sentence_after
+
+    if _PERK_CONTEXT_RE.search(perk_before) or _PERK_CONTEXT_RE.search(perk_after):
         return None
 
     period = _detect_period(after, before)
     has_explicit_period = period is not None
-    has_salary_hint = bool(_SALARY_HINT_BEFORE_RE.search(sentence_before))
 
     rate = fx_rates.get(currency)
     if rate is None or rate <= 0:

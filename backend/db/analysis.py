@@ -212,6 +212,8 @@ SET skills = %(skills)s,
           OR (
               job_postings.salary_min IS NOT DISTINCT FROM %(salary_min)s
               AND job_postings.salary_max IS NOT DISTINCT FROM %(salary_max)s
+              AND job_postings.salary_currency IS NOT DISTINCT FROM %(salary_currency)s
+              AND job_postings.salary_period IS NOT DISTINCT FROM %(salary_period)s
           )
         THEN COALESCE(NULLIF(job_postings.salary_source, ''), %(salary_source)s)
         ELSE job_postings.salary_source
@@ -221,6 +223,8 @@ SET skills = %(skills)s,
           OR (
               job_postings.salary_min IS NOT DISTINCT FROM %(salary_min)s
               AND job_postings.salary_max IS NOT DISTINCT FROM %(salary_max)s
+              AND job_postings.salary_currency IS NOT DISTINCT FROM %(salary_currency)s
+              AND job_postings.salary_period IS NOT DISTINCT FROM %(salary_period)s
           )
         THEN %(salary_annual_usd_min)s
         ELSE job_postings.salary_annual_usd_min
@@ -230,6 +234,8 @@ SET skills = %(skills)s,
           OR (
               job_postings.salary_min IS NOT DISTINCT FROM %(salary_min)s
               AND job_postings.salary_max IS NOT DISTINCT FROM %(salary_max)s
+              AND job_postings.salary_currency IS NOT DISTINCT FROM %(salary_currency)s
+              AND job_postings.salary_period IS NOT DISTINCT FROM %(salary_period)s
           )
         THEN %(salary_annual_usd_max)s
         ELSE job_postings.salary_annual_usd_max
@@ -239,6 +245,8 @@ SET skills = %(skills)s,
           OR (
               job_postings.salary_min IS NOT DISTINCT FROM %(salary_min)s
               AND job_postings.salary_max IS NOT DISTINCT FROM %(salary_max)s
+              AND job_postings.salary_currency IS NOT DISTINCT FROM %(salary_currency)s
+              AND job_postings.salary_period IS NOT DISTINCT FROM %(salary_period)s
           )
         THEN %(salary_annual_usd_mid)s
         ELSE job_postings.salary_annual_usd_mid
@@ -250,6 +258,8 @@ SET skills = %(skills)s,
           OR (
               job_postings.salary_min IS NOT DISTINCT FROM %(salary_min)s
               AND job_postings.salary_max IS NOT DISTINCT FROM %(salary_max)s
+              AND job_postings.salary_currency IS NOT DISTINCT FROM %(salary_currency)s
+              AND job_postings.salary_period IS NOT DISTINCT FROM %(salary_period)s
           )
         THEN %(enrichment_version)s
         ELSE 0

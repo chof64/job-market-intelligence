@@ -139,8 +139,10 @@ def test_upsert_job_postings_sends_all_rows_and_matches_all_sql_params() -> None
 
     assert set(json.loads(params_list[0]["source_refs"]).keys()) == {"arbeitnow_uk"}
     assert set(json.loads(params_list[1]["source_refs"]).keys()) == {"ashby:acme"}
-    # Conflict updates with richer content/salary/tags/skills reset enrichment_version.
+    # Conflict updates with richer content/salary/tags/new-source skills reset enrichment_version.
     assert "enrichment_version = CASE" in UPSERT_JOB_POSTING_SQL
+    assert "NOT (job_postings.source_refs ? EXCLUDED.source_key)" in UPSERT_JOB_POSTING_SQL
+    assert "job_postings.skills @> EXCLUDED.skills" not in UPSERT_JOB_POSTING_SQL
 
 
 def test_try_start_ingestion_run_claims_lease_or_returns_none_when_busy() -> None:

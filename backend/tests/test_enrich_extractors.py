@@ -227,6 +227,8 @@ def test_work_mode_experience_and_seniority_backfill() -> None:
     assert (
         extract_work_mode_from_text("Manage remote servers and distributed databases.") == "unknown"
     )
+    assert extract_work_mode_from_text("Work mode: Hybrid") == "hybrid"
+    assert extract_work_mode_from_text("Location: Remote") == "remote"
 
     assert extract_min_years_experience("Requires 5+ years of Python engineering experience.") == 5
     assert extract_min_years_experience("At least 3-5 years working with distributed systems.") == 3
@@ -242,7 +244,33 @@ def test_work_mode_experience_and_seniority_backfill() -> None:
         "experience and at least 1 year of experience working with Kubernetes."
     )
     assert extract_min_years_experience(multi_req_jd) == 6
-    assert infer_seniority_from_text(multi_req_jd, min_years=1) == "senior"
+    assert infer_seniority_from_text(multi_req_jd, min_years=6) == "senior"
+    # Team/mentorship mentions must not override explicit min_years requirements.
+    mid_jd = (
+        "You will work closely with a senior engineer and report to the tech lead. "
+        "Requires 2+ years of Python experience."
+    )
+    assert (
+        infer_seniority_from_text(mid_jd, min_years=extract_min_years_experience(mid_jd)) == "mid"
+    )
+    junior_jd = (
+        "Great opportunity for a junior-level developer! Mentored by a senior engineer. "
+        "Requires 1+ year of experience."
+    )
+    assert (
+        infer_seniority_from_text(junior_jd, min_years=extract_min_years_experience(junior_jd))
+        == "entry"
+    )
+    senior_intern_mention = (
+        "We also run a summer internship program. Requires 6+ years of backend experience."
+    )
+    assert (
+        infer_seniority_from_text(
+            senior_intern_mention,
+            min_years=extract_min_years_experience(senior_intern_mention),
+        )
+        == "senior"
+    )
 
     assert infer_seniority_from_text("", min_years=1) == "entry"
     assert infer_seniority_from_text("", min_years=3) == "mid"
@@ -383,6 +411,16 @@ def test_extract_salary_rejects_funding_budgets_and_stipends() -> None:
     assert extract_salary_from_text("Includes a £2,000 learning budget and $500 stipend.") is None
     assert extract_salary_from_text("Our platform drives $100M ARR across 50,000 users.") is None
     assert extract_salary_from_text("Annual $10,000 relocation allowance provided.") is None
+    # Compound perk phrases with "and"/"," must remain rejected as non-salaries.
+    assert extract_salary_from_text("Includes a $20,000 learning and development budget.") is None
+    assert (
+        extract_salary_from_text("Annual $15,000 health and wellness allowance provided.") is None
+    )
+    assert (
+        extract_salary_from_text("Receive a $20,000 signing, relocation, and retention bonus.")
+        is None
+    )
+    assert extract_salary_from_text("We offer a $25,000 home and office equipment budget.") is None
 
 
 def test_extract_salary_uses_live_fx_currencies() -> None:
