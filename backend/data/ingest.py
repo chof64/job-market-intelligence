@@ -4,11 +4,14 @@ import asyncio
 import logging
 from collections.abc import Callable, Sequence
 from contextlib import AsyncExitStack
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from psycopg_pool import AsyncConnectionPool
 
 from api.config import Settings
+from data.clock import ensure_utc as _ensure_utc
+from data.clock import remaining_schedule_wait_seconds
+from data.clock import utcnow as _utcnow
 from data.http import JobBoardHttpClient
 from data.sources.base import FetchOptions, JobSourceAdapter
 from data.sources.registry import build_default_adapters
@@ -29,16 +32,6 @@ DEFAULT_STALE_LEASE_SECONDS = 7200
 DEFAULT_INTERVAL_SECONDS = 24 * 3600.0
 DEFAULT_FAILURE_RETRY_SECONDS = 900.0
 MIN_SLEEP_SECONDS = 1.0
-
-
-def _utcnow() -> datetime:
-    return datetime.now(tz=UTC)
-
-
-def _ensure_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
 
 
 def compute_failure_backoff_seconds(
@@ -249,17 +242,16 @@ async def ingest_due_sources(
         now = now_fn()
 
         if schedule is not None:
-            due_at = _ensure_utc(schedule.next_run_at)
-            # If INGEST_INTERVAL_HOURS was lowered since the last success, honor the shorter cap.
-            if schedule.status == "idle" and schedule.last_success_at is not None:
-                interval_due_at = _ensure_utc(schedule.last_success_at) + timedelta(
-                    seconds=interval_seconds
-                )
-                due_at = min(due_at, interval_due_at)
-
-            remaining = (due_at - now).total_seconds()
-            if remaining > 0:
-                next_wait = min(next_wait, max(MIN_SLEEP_SECONDS, remaining))
+            wait = remaining_schedule_wait_seconds(
+                status=schedule.status,
+                next_run_at=schedule.next_run_at,
+                last_success_at=schedule.last_success_at,
+                interval_seconds=interval_seconds,
+                now=now,
+                min_sleep_seconds=MIN_SLEEP_SECONDS,
+            )
+            if wait is not None:
+                next_wait = min(next_wait, wait)
                 continue
 
         result = await ingest_source(
@@ -295,6 +287,7 @@ class JobIngestionScheduler:
         page_delay_seconds: float = 1.0,
         failure_retry_seconds: float = DEFAULT_FAILURE_RETRY_SECONDS,
         http_client: JobBoardHttpClient | None = None,
+        on_postings_upserted: Callable[[], None] | None = None,
         now_fn: Callable[[], datetime] = _utcnow,
     ) -> None:
         self._pool = pool
@@ -304,6 +297,7 @@ class JobIngestionScheduler:
         self._page_delay_seconds = page_delay_seconds
         self._failure_retry_seconds = failure_retry_seconds
         self._http_client = http_client
+        self._on_postings_upserted = on_postings_upserted
         self._now_fn = now_fn
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -343,7 +337,7 @@ class JobIngestionScheduler:
         async with AsyncExitStack() as stack:
             if self._http_client is not None:
                 await stack.enter_async_context(self._http_client)
-            return await ingest_due_sources(
+            results, wait_seconds = await ingest_due_sources(
                 self._pool,
                 self._adapters,
                 interval_seconds=self._interval_seconds,
@@ -352,6 +346,15 @@ class JobIngestionScheduler:
                 failure_retry_seconds=self._failure_retry_seconds,
                 now_fn=self._now_fn,
             )
+        # Note: jobs_upserted counts unique fingerprints per batch, so re-seen
+        # duplicates also wake enrichment. The forced run is a cheap no-op when
+        # nothing is pending, which beats tracking true inserts here.
+        if self._on_postings_upserted is not None and any(r.jobs_upserted > 0 for r in results):
+            try:
+                self._on_postings_upserted()
+            except Exception:
+                logger.exception("Post-ingestion wake callback failed")
+        return results, wait_seconds
 
     async def _loop(self) -> None:
         while not self._stop_event.is_set():
@@ -372,6 +375,8 @@ class JobIngestionScheduler:
 def build_ingestion_scheduler(
     pool: AsyncConnectionPool,
     settings: Settings,
+    *,
+    on_postings_upserted: Callable[[], None] | None = None,
 ) -> JobIngestionScheduler:
     """Create a configured JobIngestionScheduler from application settings."""
     http_client = JobBoardHttpClient(
@@ -386,4 +391,5 @@ def build_ingestion_scheduler(
         max_pages=settings.ingest_max_pages,
         page_delay_seconds=settings.ingest_page_delay_seconds,
         http_client=http_client,
+        on_postings_upserted=on_postings_upserted,
     )

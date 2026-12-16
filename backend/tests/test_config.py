@@ -12,7 +12,7 @@ from api.main import create_app
 @pytest.fixture(autouse=True)
 def _clean_prefixed_env(monkeypatch: MonkeyPatch) -> None:
     """Strip ambient app env vars so each test starts from defaults."""
-    prefixes = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_", "INGEST_")
+    prefixes = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_", "INGEST_", "ANALYSIS_")
     for key in [k for k in os.environ if k.upper().startswith(prefixes)]:
         monkeypatch.delenv(key, raising=False)
 
@@ -215,4 +215,51 @@ def test_ingest_bounds_and_typo_rejected(monkeypatch: MonkeyPatch) -> None:
 
     monkeypatch.setenv("INGEST_TIMEOUT_SECOND", "30")
     with pytest.raises(ValidationError, match="did you mean INGEST_TIMEOUT_SECONDS"):
+        Settings()
+
+
+def test_analysis_defaults_overrides_bounds_and_typos(monkeypatch: MonkeyPatch) -> None:
+    defaults = Settings()
+    assert defaults.analysis_enabled is True
+    assert defaults.analysis_enrich_interval_hours == 1.0
+    assert defaults.analysis_enrich_batch_size == 200
+    assert defaults.analysis_enrich_max_batches == 50
+    assert defaults.analysis_fx_refresh_enabled is True
+    assert defaults.analysis_fx_refresh_hours == 24.0
+    assert defaults.analysis_rollup_interval_hours == 24.0
+    assert defaults.analysis_stale_posting_days == 14
+    assert defaults.analysis_min_salary_sample == 5
+    assert defaults.analysis_min_skill_pair_count == 3
+
+    monkeypatch.setenv("ANALYSIS_ENABLED", "false")
+    monkeypatch.setenv("ANALYSIS_ENRICH_INTERVAL_HOURS", "2.5")
+    monkeypatch.setenv("ANALYSIS_ENRICH_BATCH_SIZE", "100")
+    monkeypatch.setenv("ANALYSIS_FX_REFRESH_ENABLED", "false")
+    monkeypatch.setenv("ANALYSIS_ROLLUP_INTERVAL_HOURS", "12")
+    monkeypatch.setenv("ANALYSIS_STALE_POSTING_DAYS", "21")
+    monkeypatch.setenv("ANALYSIS_MIN_SALARY_SAMPLE", "8")
+    monkeypatch.setenv("ANALYSIS_MIN_SKILL_PAIR_COUNT", "4")
+    custom = Settings()
+    assert custom.analysis_enabled is False
+    assert custom.analysis_enrich_interval_hours == 2.5
+    assert custom.analysis_enrich_batch_size == 100
+    assert custom.analysis_fx_refresh_enabled is False
+    assert custom.analysis_rollup_interval_hours == 12.0
+    assert custom.analysis_stale_posting_days == 21
+    assert custom.analysis_min_salary_sample == 8
+    assert custom.analysis_min_skill_pair_count == 4
+
+    with pytest.raises(ValidationError):
+        Settings(analysis_enrich_interval_hours=0)
+    with pytest.raises(ValidationError):
+        Settings(analysis_enrich_batch_size=0)
+    with pytest.raises(ValidationError):
+        Settings(analysis_fx_refresh_hours=0)
+    with pytest.raises(ValidationError):
+        Settings(analysis_rollup_interval_hours=0)
+    with pytest.raises(ValidationError):
+        Settings(analysis_stale_posting_days=0)
+
+    monkeypatch.setenv("ANALYSIS_ENRICH_BATCH_SIZ", "100")
+    with pytest.raises(ValidationError, match="did you mean ANALYSIS_ENRICH_BATCH_SIZE"):
         Settings()

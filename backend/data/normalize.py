@@ -109,6 +109,11 @@ def html_to_text(raw: str | None) -> str:
     return parser.get_text()
 
 
+def strip_gender_tags(value: str) -> str:
+    """Remove job-ad gender tags like "(m/w/d)" or "(all genders)" from text."""
+    return _GENDER_TAG_RE.sub("", value)
+
+
 def _normalize_key_part(value: str | None, *, strip_gender_tags: bool = False) -> str:
     """Normalize a string for deterministic cross-source fingerprinting."""
     if not value:

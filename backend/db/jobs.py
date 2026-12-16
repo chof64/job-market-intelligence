@@ -45,10 +45,12 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        enrichment_version SMALLINT NOT NULL DEFAULT 0,
         source_refs JSONB NOT NULL DEFAULT '{}'::jsonb,
         raw_metadata JSONB NOT NULL DEFAULT '{}'::jsonb
     )
     """,
+    "ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS enrichment_version SMALLINT NOT NULL DEFAULT 0",
     """
     CREATE INDEX IF NOT EXISTS idx_job_postings_posted_at
         ON job_postings (posted_at DESC NULLS LAST)
@@ -221,12 +223,20 @@ ON CONFLICT (fingerprint) DO UPDATE SET
         WHERE elem <> ''
         ORDER BY elem
     ),
-    skills = ARRAY(
-        SELECT DISTINCT elem
-        FROM unnest(job_postings.skills || EXCLUDED.skills) AS elem
-        WHERE elem <> ''
-        ORDER BY elem
-    ),
+    skills = CASE
+        WHEN job_postings.enrichment_version = 0
+          OR (
+              COALESCE(array_length(EXCLUDED.skills, 1), 0) > 0
+              AND NOT (job_postings.source_refs ? EXCLUDED.source_key)
+          )
+        THEN ARRAY(
+            SELECT DISTINCT elem
+            FROM unnest(job_postings.skills || EXCLUDED.skills) AS elem
+            WHERE elem <> ''
+            ORDER BY elem
+        )
+        ELSE job_postings.skills
+    END,
     salary_min = CASE
         WHEN job_postings.salary_min IS NULL AND job_postings.salary_max IS NULL
         THEN EXCLUDED.salary_min
@@ -254,6 +264,24 @@ ON CONFLICT (fingerprint) DO UPDATE SET
     END,
     source_refs = job_postings.source_refs || EXCLUDED.source_refs,
     raw_metadata = job_postings.raw_metadata || EXCLUDED.raw_metadata,
+    enrichment_version = CASE
+        WHEN length(EXCLUDED.description_text) > length(job_postings.description_text)
+          OR (
+              job_postings.salary_min IS NULL
+              AND job_postings.salary_max IS NULL
+              AND (EXCLUDED.salary_min IS NOT NULL OR EXCLUDED.salary_max IS NOT NULL)
+          )
+          OR (
+              COALESCE(array_length(EXCLUDED.tags, 1), 0) > 0
+              AND NOT (job_postings.tags @> EXCLUDED.tags)
+          )
+          OR (
+              COALESCE(array_length(EXCLUDED.skills, 1), 0) > 0
+              AND NOT (job_postings.source_refs ? EXCLUDED.source_key)
+          )
+        THEN 0
+        ELSE job_postings.enrichment_version
+    END,
     last_seen_at = NOW(),
     is_active = TRUE
 """

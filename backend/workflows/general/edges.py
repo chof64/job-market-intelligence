@@ -4,7 +4,7 @@ from typing import Literal
 
 from langchain_core.messages import AIMessage
 
-from workflows.general.state import GeneralState
+from workflows.general.state import DEFAULT_MAX_TOOL_STEPS, GeneralState
 
 
 def route_general_step(state: GeneralState) -> Literal["tools", "finalize"]:
@@ -18,7 +18,7 @@ def route_general_step(state: GeneralState) -> Literal["tools", "finalize"]:
         return "finalize"
 
     step_count = state.get("tool_step_count", 0)
-    max_steps = state.get("max_tool_steps", 3)
+    max_steps = state.get("max_tool_steps", DEFAULT_MAX_TOOL_STEPS)
     if last_message.tool_calls and step_count <= max_steps:
         return "tools"
 

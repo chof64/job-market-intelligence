@@ -15,7 +15,7 @@ from providers.llm import (
 )
 from workflows.general.openui_prompt import OPENUI_SYSTEM_GUIDANCE
 from workflows.general.parser import FALLBACK_REPLY, parse_assistant_response
-from workflows.general.state import GeneralState
+from workflows.general.state import DEFAULT_MAX_TOOL_STEPS, GeneralState
 
 SYSTEM_PROMPT = (
     "You are the Job Market Intelligence assistant, a catch-all conversational agent "
@@ -33,15 +33,25 @@ SYSTEM_PROMPT = (
     "Grounding and tools:\n"
     "- Use your available tools whenever they help answer accurately. Prefer tool "
     "results over prior knowledge for any number, and never invent or fabricate job "
-    "counts, live job postings, or market statistics. When web search and page-"
-    "fetch tools are available, use them for current market data and cite the "
-    "sources with links; when they are not available, say plainly that live "
-    "market data is not connected yet and offer what you can do instead (salary "
-    "conversions, compensation framing, role and skills guidance).\n"
+    "counts, live job postings, or market statistics.\n"
+    "- When indexed market database tools (`get_market_overview`, `get_market_snapshot`, "
+    "`get_skill_insights`, `search_indexed_jobs`) are available, query them FIRST for "
+    "hiring demand, role benchmarks, USD-normalized compensation, skill trends/pairs, "
+    "employers, and indexed job listings. Always cite the sample size (`n`), confidence "
+    "(`High`/`Medium`/`Low`), pay-disclosure share, and USD annual basis (noting when "
+    "salaries include FX conversion or JD-extracted figures), and pass returned "
+    "`attribution_sources` into OpenUI `Card(children, sources)`.\n"
+    "- If the indexed database has no or thin coverage (`sample_size < 10`) for a "
+    "requested geography or niche, state that limitation plainly and fall back to "
+    "`web_search` and `fetch_pages` when available. When neither database nor web tools "
+    "are available, say plainly that live market data is not connected yet and offer "
+    "what you can do instead (salary conversions, compensation framing, role and skills "
+    "guidance).\n"
     "- Reach for web search and page fetching only when the question needs "
-    "current or external facts — never for greetings, capability questions, or "
-    "calculations the other tools cover. Prefer a single search per question and "
-    "never repeat a search or fetch already made in this conversation.\n"
+    "current or external facts not covered by the indexed database — never for "
+    "greetings, capability questions, or calculations the other tools cover. Prefer a "
+    "single search per question and never repeat a search or fetch already made in "
+    "this conversation.\n"
     "- When search results point to promising pages, fetch the one to three most "
     "relevant URLs to verify details before answering. If a page cannot be "
     "fetched, say so and only use what the search snippet supports.\n"
@@ -57,9 +67,9 @@ TOOL_LIMIT_GUIDANCE = (
 )
 
 DEFAULT_NEXT_PROMPTS = [
-    "What job market questions can you answer?",
+    "Show an overview of the indexed job market",
+    "What are the most in-demand backend engineering skills?",
     "Convert $65/hour to annual and monthly salary",
-    "How do I compare two salary offers?",
 ]
 
 
@@ -129,7 +139,7 @@ def create_agent_node(
 
     async def agent_node(state: GeneralState) -> dict[str, Any]:
         step_count = state.get("tool_step_count", 0)
-        max_steps = state.get("max_tool_steps", 3)
+        max_steps = state.get("max_tool_steps", DEFAULT_MAX_TOOL_STEPS)
         history = list(state.get("messages", []))
         prompt_messages: list[AnyMessage] = [SystemMessage(content=SYSTEM_PROMPT), *history]
 

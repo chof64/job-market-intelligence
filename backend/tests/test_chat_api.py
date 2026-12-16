@@ -195,11 +195,11 @@ def test_default_budgets_match_streaming_design(monkeypatch: MonkeyPatch) -> Non
     # Provider budgets fail fast on their own; the unary turn carries no
     # separate total timeout.
     turn_signature = inspect.signature(run_chat_turn)
-    assert turn_signature.parameters["max_tool_steps"].default == 3
+    assert turn_signature.parameters["max_tool_steps"].default == 5
     assert "turn_timeout_seconds" not in turn_signature.parameters
 
     stream_signature = inspect.signature(run_chat_stream)
-    assert stream_signature.parameters["max_tool_steps"].default == 3
+    assert stream_signature.parameters["max_tool_steps"].default == 5
     assert stream_signature.parameters["stream_timeout_seconds"].default == 300.0
     assert stream_signature.parameters["heartbeat_seconds"].default == 10.0
 

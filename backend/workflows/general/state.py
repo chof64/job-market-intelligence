@@ -5,6 +5,8 @@ from typing import Annotated, Any, TypedDict
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 
+DEFAULT_MAX_TOOL_STEPS = 5
+
 
 class GeneralState(TypedDict, total=False):
     """State passed through nodes in the general conversational StateGraph."""

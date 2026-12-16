@@ -39,10 +39,12 @@ def _get_or_create_graph(request: Request) -> Any:
         return graph
 
     settings: Settings = request.app.state.settings
+    db = getattr(request.app.state, "db", None)
+    pool = getattr(db, "pool", None) if db is not None else None
     llm = request.app.state.llm_factory(settings)
     graph = build_general_graph(
         llm,
-        tools=get_general_tools(settings),
+        tools=get_general_tools(settings, pool=pool),
         checkpointer=request.app.state.checkpointer,
         ttft_timeout_seconds=settings.llm_ttft_timeout_seconds,
         stream_idle_timeout_seconds=settings.llm_stream_idle_timeout_seconds,

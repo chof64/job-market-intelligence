@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Env prefixes owned by this app. Vars under these prefixes that look like
 # typos of known settings fail fast instead of being silently ignored.
-_TYPO_PREFIXES = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_", "INGEST_")
+_TYPO_PREFIXES = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_", "INGEST_", "ANALYSIS_")
 
 # Default TinyFish API hosts. Single copy: field defaults, resolved_*
 # fallbacks, and providers/tinyfish.py all use these.
@@ -92,6 +92,18 @@ class Settings(BaseSettings):
     ingest_page_delay_seconds: float = Field(default=1.0, ge=0.0, le=60.0)
     ingest_timeout_seconds: float = Field(default=30.0, gt=0)
     ingest_max_retries: int = Field(default=2, ge=0, le=10)
+
+    # Background enrichment & market analysis scheduler (only active when DATABASE_URL is set).
+    analysis_enabled: bool = True
+    analysis_enrich_interval_hours: float = Field(default=1.0, gt=0)
+    analysis_enrich_batch_size: int = Field(default=200, ge=1, le=1000)
+    analysis_enrich_max_batches: int = Field(default=50, ge=1, le=1000)
+    analysis_fx_refresh_enabled: bool = True
+    analysis_fx_refresh_hours: float = Field(default=24.0, gt=0)
+    analysis_rollup_interval_hours: float = Field(default=24.0, gt=0)
+    analysis_stale_posting_days: int = Field(default=14, ge=1, le=365)
+    analysis_min_salary_sample: int = Field(default=5, ge=1, le=100)
+    analysis_min_skill_pair_count: int = Field(default=3, ge=1, le=50)
 
     @field_validator("database_url")
     @classmethod
