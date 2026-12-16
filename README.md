@@ -1,78 +1,88 @@
 # Job Market Intelligence
 
-An AI-powered job market intelligence web application built with **LangGraph** and **OpenUI**. It evolves the traditional chat interface by generating context-aware, easily digestible visual interfaces on the fly—helping hiring teams, recruiters, and analysts explore market demand, compensation benchmarks, skill trends, and hiring difficulty from real job postings.
+An AI-powered hiring and labor-market intelligence web application built with **LangGraph**, **FastAPI**, and **OpenUI**. This project started as a hands-on build challenge to create a job-market scout using **LangGraph**—exploring stateful multi-step orchestration, human-in-the-loop clarification, tool-driven market analysis, and context-aware generative UI.
 
-## Key Features
+Turn natural-language hiring queries into structured market briefs—or explore job-market data interactively through a conversational chat interface.
 
-- **Adaptive Chat UI (OpenUI):** Starts as a familiar chat interface and dynamically renders structured, visually scannable components based on context, ending each turn with **next-prompt suggestions**.
-- **Multi-Workflow Agent Engine (LangGraph):**
-  - **Market Intelligence Workflow:** Structured hiring-analysis flow with human-in-the-loop (HITL) clarification, bounded search broadening, batched analysis (`>200` postings), and validated `JSON` + `Markdown` briefs.
-  - **Open-Ended Workflow (Fallback):** Tool-enabled conversational flow for general questions, database stats, and follow-ups when a prompt falls outside a dedicated workflow.
-- **Pre-Seeded Hot Database (PostgreSQL):** Ingests and normalizes postings from public job-board endpoints beforehand so market stats, queries, and benchmarks are fast out of the box.
-- **Account-Free Chat History:** Full conversation history is persisted in PostgreSQL while session references are stored in browser `localStorage`, with automatic cleanup of sessions inactive for **7 days**.
+---
 
-## Repository Structure
+## Features
 
-Loose monorepo separating the static frontend client from the Python backend:
+* **Two-Workflow LangGraph Architecture:**
+  * **Market Intelligence Workflow:** Handles role and location intake, pauses via human-in-the-loop (`interrupt` / `Command(resume=...)`) when a request is ambiguous, gathers and deduplicates postings (with bounded search-broadening retries), analyzes demand, pay, and skills in batches, and produces structured brief outputs.
+  * **General Conversational Workflow:** A tool-enabled fallback flow for open-ended Q&A, database/corpus stats, and follow-up questions.
+* **Generative Chat UI (React + OpenUI):** Renders visual components tailored to context alongside conversational responses and follow-up prompt suggestions.
+* **Pre-Seeded Job Data & Checkpointing:** Normalizes listings from public job-board endpoints into a database for fast querying and stats, paired with LangGraph checkpointing for multi-turn state persistence.
+* **Provider-Agnostic LLM Configuration:** Connects to OpenAI-compatible chat endpoints configured via environment variables.
 
-- `backend/` — Python (`FastAPI`, `LangGraph`, `LangChain`, `Pydantic`, `PostgreSQL`) agent engine, OpenAI-compatible LLM provider layer, modular workflows, tools, and job-source ingestion/seeding.
-- `frontend/` — Static client-side `React + OpenUI` web application for chat, HITL prompts, dynamic UI rendering, and local session management.
-- `AGENTS.md` — Concise architecture, workflow specs, and engineering guidelines for contributors and coding agents.
+---
+
+## Repository Layout
+
+```text
+job-market-intelligence/
+├── backend/                  # Python · FastAPI · LangGraph · LangChain
+│   ├── api/                  # API routes and application entrypoints
+│   ├── providers/            # LLM provider configuration
+│   ├── workflows/            # Intent routing and workflow graphs
+│   ├── tools/                # LangChain @tool definitions
+│   ├── data/ & db/           # Data ingestion, normalization, and persistence
+│   ├── schemas/              # Pydantic models and response schemas
+│   └── tests/                # Backend test suite
+├── frontend/                 # React · Vite · TypeScript · OpenUI
+│   └── src/
+├── AGENTS.md                 # Agent development notes and conventions
+├── LICENSE                   # MIT License
+└── README.md
+```
+
+---
 
 ## Getting Started
 
 ### Prerequisites
 
-Install the project-pinned toolchain (`bun`, `python`, `uv`) with [mise](https://mise.jdx.dev/):
+* **Python** (managed via `uv` / `pyproject.toml`)
+* **Node.js / Bun** for the frontend (`frontend/package.json`)
+* An LLM API key and any required job-board API credentials
+
+### 1. Clone & Configure Environment
 
 ```bash
-mise install
+git clone https://github.com/chof64/job-market-intelligence.git
+cd job-market-intelligence
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env
 ```
 
-### Local Development
+Fill in the required provider, database, and API variables in `backend/.env` and `frontend/.env` before starting the services.
 
-1. **Backend (`backend/`):**
-
-   ```bash
-   cd backend
-   cp .env.example .env
-   uv sync
-   uv run uvicorn api.main:app --reload
-   ```
-
-   The API listens on `http://127.0.0.1:8000` (`GET /` and `GET /health`), with no subdomain or subpath routing config required (Coolify can route a subdomain like `https://api.example.com` or strip a `/api` subpath prefix directly to `/`). `CORS_ORIGINS` is unset by default (no cross-origin requests are allowed), so set it explicitly when serving cross-origin—including local development (for example, `CORS_ORIGINS=http://localhost:5173` in `backend/.env` when connecting the Vite dev server).
-
-2. **Frontend (`frontend/`):**
-
-   ```bash
-   cd frontend
-   cp .env.example .env
-   bun install
-   bun run dev
-   ```
-
-   `VITE_API_BASE_URL` is unset by default (the landing page runs standalone and displays "Not configured"). Set `VITE_API_BASE_URL` in `frontend/.env` to connect to the backend—for example `http://127.0.0.1:8000` locally, `https://api.example.com`, or `https://example.com/api`.
-
-### Docker
-
-Each app builds and runs independently:
+### 2. Run the Backend
 
 ```bash
-# Backend container
-docker build -t jmi-backend ./backend
-docker run --rm -p 8000:8000 jmi-backend
-
-# Frontend container
-docker build -t jmi-frontend ./frontend
-docker run --rm -p 8080:80 jmi-frontend
+cd backend
+uv sync
+uv run uvicorn api.main:app --reload
 ```
 
-By default, the frontend image builds with `VITE_API_BASE_URL` unset. Pass `--build-arg VITE_API_BASE_URL=https://api.example.com` or `--build-arg VITE_API_BASE_URL=https://example.com/api` when baking an API base URL into the image (and set `CORS_ORIGINS` on the backend when serving cross-origin).
+### 3. Run the Frontend
 
-The backend container accepts optional `PORT` (default `8000`) and `BASE_PATH` (default `""`, e.g., `-e BASE_PATH=/api` so Swagger UI at `/docs` resolves `/api/openapi.json` when mounted under a subpath in Coolify).
+```bash
+cd frontend
+bun install
+bun run dev
+```
 
-## Notes & Limitations
+---
 
-- Public job-board APIs (such as Adzuna, Remotive, and Arbeitnow) vary in salary disclosure, currency/period formatting, and regional coverage; briefs include confidence tags, posting counts, and explicit assumptions.
-- Attribution links (e.g., linking back to Arbeitnow when its listings are used) should be preserved where required by source terms.
-- Never commit API keys, credentials, or `.env` files to this repository.
+## Data Sources & Known Limitations
+
+* **Public Job-Board Coverage:** Job listings are sourced from public job-board APIs rather than restricted scraping; coverage varies by role, location, and remote availability.
+* **Salary & Skill Normalization:** Compensation disclosures and pay periods vary across postings, and extracted skill names can contain synonyms or spelling variants—treat salary ranges and market signals as directional and verify sample sizes.
+* **Early-Stage Build:** Active features, schemas, and persistence settings are evolving as workflows and data pipelines are expanded.
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
