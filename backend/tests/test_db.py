@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -54,7 +53,11 @@ def test_lifespan_with_unreachable_database_raises(monkeypatch: MonkeyPatch) -> 
         # Same real pool path, just a shorter wait for the refused connection.
         return real_create_pool(conninfo, **{**kwargs, "timeout": 0.5})
 
+    def fast_checkpointer_pool(conninfo: str) -> Any:
+        return real_create_pool(conninfo, min_size=1, max_size=5, timeout=0.5)
+
     monkeypatch.setattr(db.lifespan, "create_pool", fast_pool)
+    monkeypatch.setattr(db.lifespan, "create_checkpointer_pool", fast_checkpointer_pool)
     settings = Settings(database_url="postgresql://u:p@127.0.0.1:1/db")
 
     async def run() -> None:
@@ -70,15 +73,27 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
     conninfo = "postgresql://postgres:postgres@localhost:5432/jmi"
 
     class FakePool:
+        kind = "app"
+
         def __init__(self, url: str, **kwargs: Any) -> None:
             self.url = url
             self.kwargs = kwargs
 
         async def open(self) -> None:
-            events.append("open")
+            events.append(f"{self.kind}:open")
 
         async def close(self) -> None:
-            events.append("close")
+            events.append(f"{self.kind}:close")
+
+    class FakeCheckpointerPool(FakePool):
+        kind = "checkpointer"
+
+    checkpointer_pools: list[FakeCheckpointerPool] = []
+
+    def fake_create_checkpointer_pool(url: str) -> FakeCheckpointerPool:
+        pool = FakeCheckpointerPool(url)
+        checkpointer_pools.append(pool)
+        return pool
 
     async def fake_check(pool: Any) -> None:
         _ = pool
@@ -97,25 +112,20 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
         events.append("rollups_schema")
 
     class FakeSaver:
+        def __init__(self, conn: Any) -> None:
+            self.conn = conn
+            events.append("saver:built")
+
         async def setup(self) -> None:
             events.append("setup")
 
-    fake_saver = FakeSaver()
-
-    class FakeSaverType:
-        @classmethod
-        @asynccontextmanager
-        async def from_conn_string(cls, url: str):  # type: ignore[no-untyped-def]
-            _ = cls
-            events.append(f"saver:{url}")
-            yield fake_saver
-
     monkeypatch.setattr(db.lifespan, "create_pool", FakePool)
+    monkeypatch.setattr(db.lifespan, "create_checkpointer_pool", fake_create_checkpointer_pool)
     monkeypatch.setattr(db.lifespan, "check_connection", fake_check)
     monkeypatch.setattr(db.lifespan, "ensure_jobs_schema", fake_schema)
     monkeypatch.setattr(db.lifespan, "ensure_analysis_schema", fake_analysis_schema)
     monkeypatch.setattr(db.lifespan, "ensure_rollups_schema", fake_rollups_schema)
-    monkeypatch.setattr(db.lifespan, "AsyncPostgresSaver", FakeSaverType)
+    monkeypatch.setattr(db.lifespan, "ResilientAsyncPostgresSaver", FakeSaver)
 
     settings = Settings(
         database_url=conninfo,
@@ -129,18 +139,22 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
             assert handles.pool.url == conninfo
             assert handles.pool.kwargs["min_size"] == 2
             assert handles.pool.kwargs["max_size"] == 7
-            assert handles.checkpointer is fake_saver
+            assert isinstance(handles.checkpointer, FakeSaver)
+            # The saver must bind to the dedicated pool, not a lifetime connection.
+            assert handles.checkpointer.conn is checkpointer_pools[0]
 
     asyncio.run(run())
     assert events == [
-        "open",
+        "app:open",
+        "checkpointer:open",
         "check",
         "jobs_schema",
         "analysis_schema",
         "rollups_schema",
-        f"saver:{conninfo}",
+        "saver:built",
         "setup",
-        "close",
+        "checkpointer:close",
+        "app:close",
     ]
 
 

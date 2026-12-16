@@ -8,11 +8,11 @@ from typing import Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg_pool import AsyncConnectionPool
 
 from api.config import Settings
 from db.analysis import ensure_analysis_schema
+from db.checkpointer import ResilientAsyncPostgresSaver, create_checkpointer_pool
 from db.jobs import ensure_jobs_schema
 from db.pool import check_connection, create_pool
 from db.rollups import ensure_rollups_schema
@@ -47,16 +47,22 @@ async def database_lifespan(settings: Settings) -> AsyncIterator[Database]:
     )
     await pool.open()
     try:
-        await check_connection(pool)
-        await ensure_jobs_schema(pool)
-        await ensure_analysis_schema(pool)
-        await ensure_rollups_schema(pool)
-        async with AsyncPostgresSaver.from_conn_string(
-            settings.resolved_database_url
-        ) as checkpointer:
+        # Dedicated pool (not from_conn_string's single lifetime connection)
+        # so a Postgres restart only breaks checked-out connections, which
+        # the pool discards and replaces instead of wedging the app.
+        checkpointer_pool = create_checkpointer_pool(settings.resolved_database_url)
+        await checkpointer_pool.open()
+        try:
+            await check_connection(pool)
+            await ensure_jobs_schema(pool)
+            await ensure_analysis_schema(pool)
+            await ensure_rollups_schema(pool)
+            checkpointer = ResilientAsyncPostgresSaver(checkpointer_pool)
             # Idempotent: creates checkpoint tables and applies pending migrations.
             await checkpointer.setup()
             logger.info("Postgres checkpointer ready")
             yield Database(pool=pool, checkpointer=checkpointer)
+        finally:
+            await checkpointer_pool.close()
     finally:
         await pool.close()
