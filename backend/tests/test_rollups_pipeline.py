@@ -144,14 +144,21 @@ def test_build_rollup_records_enforces_sample_thresholds_and_math() -> None:
 
     skill_counts = {(s.country_code, s.role_family, s.skill): s.posting_count for s in skills}
     pairs = build_skill_pair_records(
-        [("GB", "backend_engineering", "Docker", "Python", 8)],
+        [
+            ("GB", "backend_engineering", "Docker", "Python", 8),
+            # Preserve Postgres locale collation order (e.g. 'pytest' < 'Python' in en_US.UTF-8).
+            ("GB", "backend_engineering", "pytest", "Python", 4),
+            # Self-pairs must be skipped.
+            ("GB", "backend_engineering", "Python", "Python", 4),
+        ],
         skill_counts=skill_counts,
     )
-    assert len(pairs) == 1
+    assert len(pairs) == 2
     # union = 10 + 16 - 8 = 18; jaccard = 8/18 = 0.4444
     assert pairs[0].jaccard_similarity == pytest.approx(8 / 18, abs=1e-4)
     assert pairs[0].prob_b_given_a == pytest.approx(8 / 10, abs=1e-4)
     assert pairs[0].prob_a_given_b == pytest.approx(8 / 16, abs=1e-4)
+    assert (pairs[1].skill_a, pairs[1].skill_b) == ("pytest", "Python")
 
     employers = build_employer_stat_records(
         [("GB", "backend_engineering", "Acme", 4, 3, 2, 3, ["Python", "Docker"])],
@@ -192,8 +199,11 @@ def test_run_rollups_cycle_completed_skipped_backoff_and_cancelled(
         _ = (pool, kwargs)
         return []
 
+    persisted_dates: list[date | None] = []
+
     async def fake_persist(pool: Any, **kwargs: Any) -> int:
-        _ = (pool, kwargs)
+        _ = pool
+        persisted_dates.append(kwargs.get("snapshot_date"))
         return 0
 
     async def fake_finish(pool: Any, **kwargs: Any) -> None:
@@ -207,6 +217,7 @@ def test_run_rollups_cycle_completed_skipped_backoff_and_cancelled(
     monkeypatch.setattr(rollups_pipeline, "query_skill_aggregates", empty_rows)
     monkeypatch.setattr(rollups_pipeline, "query_skill_pair_aggregates", empty_rows)
     monkeypatch.setattr(rollups_pipeline, "query_employer_aggregates", empty_rows)
+    monkeypatch.setattr(rollups_pipeline, "query_slice_attributions", empty_rows)
     monkeypatch.setattr(rollups_pipeline, "persist_market_rollups", fake_persist)
     monkeypatch.setattr(rollups_pipeline, "finish_analysis_run", fake_finish)
 
@@ -216,6 +227,7 @@ def test_run_rollups_cycle_completed_skipped_backoff_and_cancelled(
     assert done.status == "completed"
     assert done.rows_updated == 2
     assert done.next_run_at == now + timedelta(hours=24)
+    assert persisted_dates == [date(2026, 12, 15)]
 
     async def fail_expire(pool: Any, *, stale_days: int) -> int:
         _ = (pool, stale_days)

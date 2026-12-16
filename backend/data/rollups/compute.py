@@ -96,11 +96,37 @@ def _round_optional(value: Any, digits: int = 2) -> float | None:
     return round(float(value), digits)
 
 
+def format_attribution_source(source_name: str, url: str) -> dict[str, str]:
+    """Build an OpenUI-ready source attribution object (`{title, sourceName, url}`)."""
+    display = source_name.strip().title() or "Job Board"
+    return {
+        "title": f"{display} job listings",
+        "sourceName": display,
+        "url": url.strip(),
+    }
+
+
+def format_attribution_rows(rows: Sequence[tuple[Any, ...]]) -> list[dict[str, str]]:
+    """Convert `(source_name, attribution_url)` rows into deduplicated OpenUI source dicts."""
+    seen: set[str] = set()
+    sources: list[dict[str, str]] = []
+    for row in rows:
+        if len(row) < 2 or not row[0] or not row[1]:
+            continue
+        url = str(row[1]).strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        sources.append(format_attribution_source(str(row[0]), url))
+    return sources
+
+
 def build_snapshot_records(
     raw_rows: Sequence[tuple[Any, ...]],
     *,
     snapshot_date: date,
     min_salary_sample: int = 5,
+    slice_attributions: Mapping[tuple[str, str], Sequence[dict[str, str]]] | None = None,
 ) -> list[MarketSnapshotDaily]:
     """Transform QUERY_SNAPSHOT_AGGREGATES_SQL rows into validated MarketSnapshotDaily models."""
     snapshots: list[MarketSnapshotDaily] = []
@@ -176,6 +202,11 @@ def build_snapshot_records(
                 median_days_open=median_days_open,
                 hiring_outlook=outlook,
                 hiring_outlook_reason=reason,
+                source_attributions=list(
+                    slice_attributions.get((country_code, role_family), ())
+                    if slice_attributions is not None
+                    else ()
+                ),
             )
         )
     return snapshots
@@ -251,8 +282,10 @@ def build_skill_pair_records(
         role_family = str(row[1])
         skill_a = str(row[2])
         skill_b = str(row[3])
-        if skill_a >= skill_b:
-            skill_a, skill_b = skill_b, skill_a
+        # Preserve Postgres collation order from `s1.skill < s2.skill` so inserts
+        # always satisfy `CHECK (skill_a < skill_b)` under locale collations.
+        if not skill_a or not skill_b or skill_a == skill_b:
+            continue
         co_count = int(row[4] or 0)
         if co_count <= 0:
             continue

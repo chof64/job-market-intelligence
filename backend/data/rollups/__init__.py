@@ -9,6 +9,8 @@ from data.rollups.compute import (
     build_snapshot_records,
     compute_hiring_outlook,
     confidence_from_sample_size,
+    format_attribution_rows,
+    format_attribution_source,
 )
 from data.rollups.pipeline import (
     DEFAULT_ROLLUP_INTERVAL_SECONDS,
@@ -28,6 +30,8 @@ __all__ = [
     "build_snapshot_records",
     "compute_hiring_outlook",
     "confidence_from_sample_size",
+    "format_attribution_rows",
+    "format_attribution_source",
     "run_due_rollups",
     "run_rollups_cycle",
 ]

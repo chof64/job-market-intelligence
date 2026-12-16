@@ -39,10 +39,12 @@ ROLLUP_SCHEMA_STATEMENTS: tuple[str, ...] = (
         median_days_open NUMERIC(8, 2),
         hiring_outlook TEXT NOT NULL DEFAULT 'insufficient_data',
         hiring_outlook_reason TEXT NOT NULL DEFAULT '',
+        source_attributions JSONB NOT NULL DEFAULT '[]'::jsonb,
         computed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (snapshot_date, country_code, role_family)
     )
     """,
+    "ALTER TABLE market_snapshots_daily ADD COLUMN IF NOT EXISTS source_attributions JSONB NOT NULL DEFAULT '[]'::jsonb",
     """
     CREATE INDEX IF NOT EXISTS idx_market_snapshots_slice_date
         ON market_snapshots_daily (country_code, role_family, snapshot_date DESC)
@@ -121,7 +123,8 @@ ROLLUP_SCHEMA_STATEMENTS: tuple[str, ...] = (
 )
 
 # Lifecycle sweep: clear expired_at on reactivated rows, then expire postings whose
-# last_seen_at lags behind their own source's last_success_at (outage-safe).
+# last_seen_at lags behind their own source's last_success_at (outage-safe; acts as an
+# active-listing TTL for incremental sources that only fetch newer postings).
 CLEAR_REACTIVATED_EXPIRY_SQL = """
 UPDATE job_postings
 SET expired_at = NULL
@@ -152,8 +155,6 @@ WITH base AS (
         seniority,
         salary_annual_usd_mid,
         COALESCE(posted_at, first_seen_at) AS effective_posted_at,
-        first_seen_at,
-        last_seen_at,
         expired_at
     FROM job_postings
     WHERE is_active = TRUE
@@ -194,7 +195,7 @@ SELECT
     PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY salary_annual_usd_mid)
         FILTER (WHERE is_active AND salary_annual_usd_mid IS NOT NULL) AS salary_usd_p75,
     PERCENTILE_CONT(0.50) WITHIN GROUP (
-        ORDER BY GREATEST(EXTRACT(EPOCH FROM (last_seen_at - first_seen_at)) / 86400.0, 0)
+        ORDER BY GREATEST(EXTRACT(EPOCH FROM (NOW() - effective_posted_at)) / 86400.0, 0)
     ) FILTER (WHERE is_active) AS median_days_open
 FROM base
 GROUP BY GROUPING SETS (
@@ -381,6 +382,36 @@ GROUP BY
 ORDER BY te.country_code, te.role_family, te.active_postings DESC, te.company_name ASC
 """
 
+QUERY_SLICE_ATTRIBUTIONS_SQL = """
+WITH active_refs AS (
+    SELECT DISTINCT
+        COALESCE(NULLIF(jp.country_code, ''), 'UNKNOWN') AS country_bucket,
+        COALESCE(NULLIF(jp.role_family, ''), 'other') AS role_bucket,
+        ref.value->>'source' AS source_name,
+        ref.value->>'attribution_url' AS attribution_url
+    FROM job_postings AS jp,
+         LATERAL jsonb_each(jp.source_refs) AS ref(key, value)
+    WHERE jp.is_active = TRUE
+      AND ref.value->>'source' IS NOT NULL
+      AND ref.value->>'attribution_url' IS NOT NULL
+)
+SELECT
+    CASE WHEN GROUPING(country_bucket) = 1 THEN 'ALL' ELSE country_bucket END AS country_code,
+    CASE WHEN GROUPING(role_bucket) = 1 THEN 'ALL' ELSE role_bucket END AS role_family,
+    source_name,
+    attribution_url
+FROM active_refs
+GROUP BY GROUPING SETS (
+    (country_bucket, role_bucket, source_name, attribution_url),
+    (country_bucket, source_name, attribution_url),
+    (role_bucket, source_name, attribution_url),
+    (source_name, attribution_url)
+)
+ORDER BY country_code, role_family, source_name ASC, attribution_url ASC
+"""
+
+DELETE_MARKET_SNAPSHOTS_FOR_DATE_SQL = "DELETE FROM market_snapshots_daily WHERE snapshot_date = %s"
+
 UPSERT_MARKET_SNAPSHOT_SQL = """
 INSERT INTO market_snapshots_daily (
     snapshot_date,
@@ -404,6 +435,7 @@ INSERT INTO market_snapshots_daily (
     median_days_open,
     hiring_outlook,
     hiring_outlook_reason,
+    source_attributions,
     computed_at
 ) VALUES (
     %(snapshot_date)s,
@@ -427,6 +459,7 @@ INSERT INTO market_snapshots_daily (
     %(median_days_open)s,
     %(hiring_outlook)s,
     %(hiring_outlook_reason)s,
+    %(source_attributions)s::jsonb,
     NOW()
 )
 ON CONFLICT (snapshot_date, country_code, role_family) DO UPDATE SET
@@ -448,6 +481,7 @@ ON CONFLICT (snapshot_date, country_code, role_family) DO UPDATE SET
     median_days_open = EXCLUDED.median_days_open,
     hiring_outlook = EXCLUDED.hiring_outlook,
     hiring_outlook_reason = EXCLUDED.hiring_outlook_reason,
+    source_attributions = EXCLUDED.source_attributions,
     computed_at = NOW()
 """
 
@@ -566,11 +600,47 @@ SELECT
     median_days_open,
     hiring_outlook,
     hiring_outlook_reason,
+    source_attributions,
     computed_at
 FROM market_snapshots_daily
 WHERE country_code = %s
   AND role_family = %s
+  AND EXISTS (
+      SELECT 1
+      FROM market_snapshots_daily AS latest
+      WHERE latest.country_code = market_snapshots_daily.country_code
+        AND latest.role_family = market_snapshots_daily.role_family
+        AND latest.snapshot_date = (SELECT MAX(snapshot_date) FROM market_snapshots_daily)
+  )
 ORDER BY snapshot_date DESC
+LIMIT %s
+"""
+
+GET_RISING_SKILL_STATS_SQL = """
+SELECT
+    country_code,
+    role_family,
+    skill,
+    skill_category,
+    posting_count,
+    total_slice_postings,
+    share_of_postings,
+    recent_7d_count,
+    prev_7d_count,
+    trend_delta_pct,
+    remote_share,
+    salary_sample_size,
+    salary_usd_p25,
+    salary_usd_median,
+    salary_usd_p75,
+    computed_at
+FROM market_skill_stats
+WHERE country_code = %s
+  AND role_family = %s
+  AND (%s::text IS NULL OR skill_category = %s)
+  AND trend_delta_pct IS NOT NULL
+  AND trend_delta_pct > 0
+ORDER BY trend_delta_pct DESC, posting_count DESC, skill ASC
 LIMIT %s
 """
 
@@ -695,6 +765,7 @@ def _snapshot_to_params(snap: MarketSnapshotDaily) -> dict[str, Any]:
         "median_days_open": snap.median_days_open,
         "hiring_outlook": snap.hiring_outlook,
         "hiring_outlook_reason": snap.hiring_outlook_reason,
+        "source_attributions": json.dumps(snap.source_attributions),
     }
 
 
@@ -753,6 +824,16 @@ def _decode_snapshot_row(row: tuple[Any, ...]) -> MarketSnapshotDaily:
         seniority_counts = {str(k): int(v) for k, v in raw_seniority.items()}
     else:
         seniority_counts = {}
+    raw_attributions = row[21]
+    if isinstance(raw_attributions, str):
+        parsed_attr = json.loads(raw_attributions)
+    elif isinstance(raw_attributions, list):
+        parsed_attr = raw_attributions
+    else:
+        parsed_attr = []
+    source_attributions = [
+        {str(k): str(v) for k, v in item.items()} for item in parsed_attr if isinstance(item, dict)
+    ]
     return MarketSnapshotDaily(
         snapshot_date=row[0] if isinstance(row[0], date) else date.fromisoformat(str(row[0])),
         country_code=row[1],
@@ -775,7 +856,8 @@ def _decode_snapshot_row(row: tuple[Any, ...]) -> MarketSnapshotDaily:
         median_days_open=float(row[18]) if row[18] is not None else None,
         hiring_outlook=row[19],
         hiring_outlook_reason=row[20] or "",
-        computed_at=row[21],
+        source_attributions=source_attributions,
+        computed_at=row[22],
     )
 
 
@@ -871,6 +953,13 @@ async def query_employer_aggregates(
         return list(await cur.fetchall())
 
 
+async def query_slice_attributions(pool: AsyncConnectionPool) -> list[tuple[Any, ...]]:
+    """Run the GROUPING SETS active source attribution query."""
+    async with pool.connection() as conn, conn.cursor() as cur:
+        await cur.execute(QUERY_SLICE_ATTRIBUTIONS_SQL)
+        return list(await cur.fetchall())
+
+
 async def persist_market_rollups(
     pool: AsyncConnectionPool,
     *,
@@ -878,9 +967,13 @@ async def persist_market_rollups(
     skill_stats: Sequence[MarketSkillStat],
     skill_pairs: Sequence[MarketSkillPair],
     employer_stats: Sequence[MarketEmployerStat],
+    snapshot_date: date | None = None,
 ) -> int:
-    """Atomically upsert daily snapshots and replace current skill/employer rollups."""
+    """Atomically replace today's snapshots and current skill/employer rollups."""
+    target_date = snapshot_date or (snapshots[0].snapshot_date if snapshots else None)
     async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        if target_date is not None:
+            await cur.execute(DELETE_MARKET_SNAPSHOTS_FOR_DATE_SQL, (target_date,))
         if snapshots:
             await cur.executemany(
                 UPSERT_MARKET_SNAPSHOT_SQL,
@@ -933,6 +1026,24 @@ async def get_top_skill_stats(
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(
             GET_TOP_SKILL_STATS_SQL,
+            (country_code, role_family, category, category, limit),
+        )
+        rows = await cur.fetchall()
+    return [_decode_skill_stat_row(row) for row in rows]
+
+
+async def get_rising_skill_stats(
+    pool: AsyncConnectionPool,
+    *,
+    country_code: str = "ALL",
+    role_family: str = "ALL",
+    category: str | None = None,
+    limit: int = 5,
+) -> list[MarketSkillStat]:
+    """Fetch fastest-rising skills (positive week-over-week delta) in a slice."""
+    async with pool.connection() as conn, conn.cursor() as cur:
+        await cur.execute(
+            GET_RISING_SKILL_STATS_SQL,
             (country_code, role_family, category, category, limit),
         )
         rows = await cur.fetchall()

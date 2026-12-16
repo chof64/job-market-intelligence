@@ -33,6 +33,7 @@ class MarketSnapshotDaily(BaseModel):
     median_days_open: float | None = Field(default=None, ge=0)
     hiring_outlook: HiringOutlook = "insufficient_data"
     hiring_outlook_reason: str = ""
+    source_attributions: list[dict[str, str]] = Field(default_factory=list)
     computed_at: datetime | None = None
 
 

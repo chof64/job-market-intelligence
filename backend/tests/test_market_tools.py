@@ -125,14 +125,21 @@ def test_get_market_overview_returns_coverage_and_attributions() -> None:
     assert result["attribution_sources"] == [
         {
             "title": "Arbeitnow job listings",
-            "source_name": "Arbeitnow",
+            "sourceName": "Arbeitnow",
             "url": "https://www.arbeitnow.co.uk",
         }
     ]
 
 
 def test_get_market_snapshot_rollup_path_and_validation(monkeypatch: MonkeyPatch) -> None:
-    pool = FakePool(fetchall_results=[[("arbeitnow", "https://www.arbeitnow.co.uk")]])
+    pool = FakePool()
+    attributions = [
+        {
+            "title": "Arbeitnow job listings",
+            "sourceName": "Arbeitnow",
+            "url": "https://www.arbeitnow.co.uk",
+        }
+    ]
     snap_new = MarketSnapshotDaily(
         snapshot_date=date(2026, 12, 15),
         country_code="GB",
@@ -154,6 +161,7 @@ def test_get_market_snapshot_rollup_path_and_validation(monkeypatch: MonkeyPatch
         median_days_open=14.0,
         hiring_outlook="competitive",
         hiring_outlook_reason="28 employers across 45 active roles.",
+        source_attributions=attributions,
     )
     snap_old = snap_new.model_copy(
         update={"snapshot_date": date(2026, 12, 14), "active_postings": 40}
@@ -209,6 +217,9 @@ def test_get_market_snapshot_rollup_path_and_validation(monkeypatch: MonkeyPatch
     assert [pt["date"] for pt in res["trend_series"]] == ["2026-12-14", "2026-12-15"]
     assert res["top_skills"][0]["skill"] == "Python"
     assert res["top_employers"][0]["company_name"] == "Acme"
+    assert res["attribution_sources"] == attributions
+    # Rollup path must not fall back to scanning job_postings for attributions.
+    assert pool.cursor.executed == []
 
     bad_role = asyncio.run(tool.ainvoke({"role_family": "astronaut"}))
     assert bad_role["ok"] is False
@@ -307,6 +318,14 @@ def test_get_skill_insights_single_skill_canonicalization_and_leaderboard(
             }
         ]
 
+    attributions = [
+        {
+            "title": "Arbeitnow job listings",
+            "sourceName": "Arbeitnow",
+            "url": "https://www.arbeitnow.co.uk",
+        }
+    ]
+
     async def fake_series(*args: Any, **kwargs: Any) -> list[MarketSnapshotDaily]:
         _ = (args, kwargs)
         return [
@@ -317,6 +336,7 @@ def test_get_skill_insights_single_skill_canonicalization_and_leaderboard(
                 active_postings=40,
                 salary_disclosed_count=18,
                 salary_usd_median=100000.0,
+                source_attributions=attributions,
             )
         ]
 
@@ -349,11 +369,30 @@ def test_get_skill_insights_single_skill_canonicalization_and_leaderboard(
             ),
         ]
 
+    async def fake_rising(*args: Any, **kwargs: Any) -> list[MarketSkillStat]:
+        _ = (args, kwargs)
+        # Rising skill outside top-volume list must still surface in rising_skills.
+        return [
+            MarketSkillStat(
+                country_code="ALL",
+                role_family="ALL",
+                skill="LangGraph",
+                skill_category="data_ai",
+                posting_count=12,
+                total_slice_postings=100,
+                share_of_postings=0.12,
+                recent_7d_count=9,
+                prev_7d_count=3,
+                trend_delta_pct=200.0,
+            ),
+        ]
+
     monkeypatch.setattr(market_mod, "get_single_skill_stat", fake_single)
     monkeypatch.setattr(market_mod, "get_skill_pairs", fake_pairs)
     monkeypatch.setattr(market_mod, "get_skill_top_roles", fake_roles)
     monkeypatch.setattr(market_mod, "get_snapshot_series", fake_series)
     monkeypatch.setattr(market_mod, "get_top_skill_stats", fake_top)
+    monkeypatch.setattr(market_mod, "get_rising_skill_stats", fake_rising)
 
     tool = _tool_map(FakePool())["get_skill_insights"]
 
@@ -368,11 +407,13 @@ def test_get_skill_insights_single_skill_canonicalization_and_leaderboard(
     assert deep["salary_premium_vs_slice"]["delta_usd"] == 30000.0
     assert deep["salary_premium_vs_slice"]["delta_pct"] == 30.0
     assert deep["co_occurring_skills"][0]["skill"] == "Python"
+    assert deep["attribution_sources"] == attributions
 
     board = asyncio.run(tool.ainvoke({"limit": 10}))
     assert board["ok"] is True
     assert board["mode"] == "leaderboard"
-    assert [s["skill"] for s in board["rising_skills"]] == ["Python"]
+    assert [s["skill"] for s in board["rising_skills"]] == ["LangGraph"]
+    assert board["attribution_sources"] == attributions
 
 
 def test_search_indexed_jobs_canonicalizes_skills_and_handles_db_errors() -> None:
@@ -411,7 +452,13 @@ def test_search_indexed_jobs_canonicalizes_skills_and_handles_db_errors() -> Non
     assert res["returned_count"] == 1
     assert res["filters"]["skills"] == ["PostgreSQL", "Kubernetes"]
     assert res["jobs"][0]["salary_annual_usd_min"] == 101600.0
-    assert res["attribution_sources"][0]["url"] == "https://www.arbeitnow.co.uk"
+    assert res["attribution_sources"] == [
+        {
+            "title": "Arbeitnow job listings",
+            "sourceName": "Arbeitnow",
+            "url": "https://www.arbeitnow.co.uk",
+        }
+    ]
 
     # Database failure returns ok=False instead of crashing the turn.
     broken_tool = _tool_map(FakePool(error=RuntimeError("connection lost")))["search_indexed_jobs"]

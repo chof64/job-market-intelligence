@@ -15,7 +15,7 @@ from providers.llm import (
 )
 from workflows.general.openui_prompt import OPENUI_SYSTEM_GUIDANCE
 from workflows.general.parser import FALLBACK_REPLY, parse_assistant_response
-from workflows.general.state import GeneralState
+from workflows.general.state import DEFAULT_MAX_TOOL_STEPS, GeneralState
 
 SYSTEM_PROMPT = (
     "You are the Job Market Intelligence assistant, a catch-all conversational agent "
@@ -139,7 +139,7 @@ def create_agent_node(
 
     async def agent_node(state: GeneralState) -> dict[str, Any]:
         step_count = state.get("tool_step_count", 0)
-        max_steps = state.get("max_tool_steps", 5)
+        max_steps = state.get("max_tool_steps", DEFAULT_MAX_TOOL_STEPS)
         history = list(state.get("messages", []))
         prompt_messages: list[AnyMessage] = [SystemMessage(content=SYSTEM_PROMPT), *history]
 

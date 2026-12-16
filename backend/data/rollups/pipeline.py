@@ -3,16 +3,19 @@
 import asyncio
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from psycopg_pool import AsyncConnectionPool
 
+from data.clock import ensure_utc as _ensure_utc
+from data.clock import utcnow as _utcnow
 from data.ingest import compute_failure_backoff_seconds
 from data.rollups.compute import (
     build_employer_stat_records,
     build_skill_pair_records,
     build_skill_stat_records,
     build_snapshot_records,
+    format_attribution_rows,
 )
 from db.analysis import (
     finish_analysis_run,
@@ -25,6 +28,7 @@ from db.rollups import (
     query_employer_aggregates,
     query_skill_aggregates,
     query_skill_pair_aggregates,
+    query_slice_attributions,
     query_snapshot_aggregates,
 )
 from schemas.analysis import AnalysisRunResult
@@ -36,16 +40,6 @@ DEFAULT_ROLLUP_INTERVAL_SECONDS = 24 * 3600.0
 DEFAULT_FAILURE_RETRY_SECONDS = 900.0
 DEFAULT_STALE_LEASE_SECONDS = 7200
 MIN_SLEEP_SECONDS = 1.0
-
-
-def _utcnow() -> datetime:
-    return datetime.now(tz=UTC)
-
-
-def _ensure_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
 
 
 async def run_rollups_cycle(
@@ -88,19 +82,29 @@ async def run_rollups_cycle(
         skill_rows = await query_skill_aggregates(pool)
         pair_rows = await query_skill_pair_aggregates(pool, min_pair_count=min_skill_pair_count)
         employer_rows = await query_employer_aggregates(pool, max_per_slice=max_employers_per_slice)
+        attribution_rows = await query_slice_attributions(pool)
         rows_scanned = (
             expired_count
             + len(snapshot_rows)
             + len(skill_rows)
             + len(pair_rows)
             + len(employer_rows)
+            + len(attribution_rows)
         )
+
+        grouped_attributions: dict[tuple[str, str], list[tuple[object, object]]] = {}
+        for row in attribution_rows:
+            grouped_attributions.setdefault((str(row[0]), str(row[1])), []).append((row[2], row[3]))
+        slice_attributions = {
+            key: format_attribution_rows(pairs) for key, pairs in grouped_attributions.items()
+        }
 
         snapshot_date = _ensure_utc(now_fn()).date()
         snapshots = build_snapshot_records(
             snapshot_rows,
             snapshot_date=snapshot_date,
             min_salary_sample=min_salary_sample,
+            slice_attributions=slice_attributions,
         )
         slice_totals = {
             (snap.country_code, snap.role_family): snap.active_postings for snap in snapshots
@@ -123,6 +127,7 @@ async def run_rollups_cycle(
             skill_stats=skill_stats,
             skill_pairs=skill_pairs,
             employer_stats=employer_stats,
+            snapshot_date=snapshot_date,
         )
         rows_updated = expired_count + persisted
 

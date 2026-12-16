@@ -25,7 +25,9 @@ from db.rollups import (
     DELETE_MARKET_EMPLOYER_STATS_SQL,
     DELETE_MARKET_SKILL_PAIRS_SQL,
     DELETE_MARKET_SKILL_STATS_SQL,
+    DELETE_MARKET_SNAPSHOTS_FOR_DATE_SQL,
     EXPIRE_STALE_POSTINGS_SQL,
+    GET_SNAPSHOT_SERIES_SQL,
     INSERT_MARKET_EMPLOYER_STAT_SQL,
     INSERT_MARKET_SKILL_PAIR_SQL,
     INSERT_MARKET_SKILL_STAT_SQL,
@@ -33,6 +35,7 @@ from db.rollups import (
     UPSERT_MARKET_SNAPSHOT_SQL,
     ensure_rollups_schema,
     expire_stale_postings,
+    get_rising_skill_stats,
     get_single_skill_stat,
     get_skill_pairs,
     get_skill_top_roles,
@@ -48,6 +51,7 @@ from schemas.rollups import (
     MarketSkillStat,
     MarketSnapshotDaily,
 )
+from tools.market import build_market_tools
 
 _NAMED_PARAM_RE = re.compile(r"%\(([a-z0-9_]+)\)s")
 
@@ -165,6 +169,13 @@ def test_persist_market_rollups_binds_all_named_sql_params() -> None:
         median_days_open=14.5,
         hiring_outlook="competitive",
         hiring_outlook_reason="25 employers across 40 active roles.",
+        source_attributions=[
+            {
+                "title": "Arbeitnow job listings",
+                "sourceName": "Arbeitnow",
+                "url": "https://www.arbeitnow.co.uk",
+            }
+        ],
     )
     skill_stat = MarketSkillStat(
         country_code="GB",
@@ -216,10 +227,11 @@ def test_persist_market_rollups_binds_all_named_sql_params() -> None:
     )
     assert written == 4
     assert pool.conn.transactions == 1
-    assert [sql for sql, _ in pool.cursor.executed] == [
-        DELETE_MARKET_SKILL_STATS_SQL,
-        DELETE_MARKET_SKILL_PAIRS_SQL,
-        DELETE_MARKET_EMPLOYER_STATS_SQL,
+    assert pool.cursor.executed == [
+        (DELETE_MARKET_SNAPSHOTS_FOR_DATE_SQL, (date(2026, 12, 15),)),
+        (DELETE_MARKET_SKILL_STATS_SQL, None),
+        (DELETE_MARKET_SKILL_PAIRS_SQL, None),
+        (DELETE_MARKET_EMPLOYER_STATS_SQL, None),
     ]
     assert [sql for sql, _ in pool.cursor.executemany_calls] == [
         UPSERT_MARKET_SNAPSHOT_SQL,
@@ -256,14 +268,23 @@ def test_rollup_read_helpers_decode_rows() -> None:
         14.5,
         "competitive",
         "25 employers.",
+        '[{"title": "Arbeitnow job listings", "sourceName": "Arbeitnow", "url": "https://www.arbeitnow.co.uk"}]',
         ts,
     )
+    assert "MAX(snapshot_date)" in GET_SNAPSHOT_SERIES_SQL
     snaps = asyncio.run(
         get_snapshot_series(FakePool(fetchall_results=[[snap_row]]), country_code="GB")  # type: ignore[arg-type]
     )
     assert len(snaps) == 1
     assert snaps[0].seniority_counts == {"senior": 22}
     assert snaps[0].salary_usd_median == 115000.0
+    assert snaps[0].source_attributions == [
+        {
+            "title": "Arbeitnow job listings",
+            "sourceName": "Arbeitnow",
+            "url": "https://www.arbeitnow.co.uk",
+        }
+    ]
 
     skill_row = (
         "GB",
@@ -288,6 +309,12 @@ def test_rollup_read_helpers_decode_rows() -> None:
     )
     assert top_skills[0].skill == "Python"
     assert top_skills[0].trend_delta_pct == 25.0
+
+    rising_skills = asyncio.run(
+        get_rising_skill_stats(FakePool(fetchall_results=[[skill_row]]), country_code="GB")  # type: ignore[arg-type]
+    )
+    assert rising_skills[0].skill == "Python"
+    assert rising_skills[0].trend_delta_pct == 25.0
 
     single = asyncio.run(
         get_single_skill_stat(
@@ -334,10 +361,11 @@ def test_rollup_read_helpers_decode_rows() -> None:
     reason="needs TEST_DATABASE_URL pointing to Postgres",
 )
 def test_rollups_sql_integration_round_trip() -> None:
-    """Exercise rollups DDL, GROUPING SETS queries, and persistence against Postgres."""
+    """Exercise rollups DDL, collation pairs, expiry sweep, and market tools against Postgres."""
     database_url = os.environ["TEST_DATABASE_URL"]
     token = uuid4().hex[:8]
     company = f"RollupCo-{token}"
+    source_key = f"test_{token}"
     fps: list[str] = []
     postings: list[NormalizedJobPosting] = []
     for idx in range(5):
@@ -347,21 +375,41 @@ def test_rollups_sql_integration_round_trip() -> None:
         postings.append(
             NormalizedJobPosting(
                 source="arbeitnow",
-                source_key=f"test_{token}",
+                source_key=source_key,
                 external_id=f"slug-{token}-{idx}",
                 fingerprint=fp,
                 title=title,
                 company_name=company,
                 description_text=(
-                    "Build APIs with Python, FastAPI, PostgreSQL, and Docker. "
+                    "Build APIs with Python, pytest, FastAPI, PostgreSQL, Docker, AWS, and .NET. "
                     "Salary: £80,000 - £100,000 per annum."
                 ),
                 url=f"https://www.arbeitnow.co.uk/jobs/{token}/{idx}",
                 location="London, United Kingdom",
                 country_code="GB",
-                posted_at=datetime.now(tz=UTC) - timedelta(days=1),
+                posted_at=datetime.now(tz=UTC) - timedelta(days=10),
             )
         )
+
+    stale_fp = compute_posting_fingerprint(
+        company_name=company, title="Expired Backend Role", location="London"
+    )
+    fps.append(stale_fp)
+    postings.append(
+        NormalizedJobPosting(
+            source="arbeitnow",
+            source_key=source_key,
+            external_id=f"slug-{token}-stale",
+            fingerprint=stale_fp,
+            title="Expired Backend Role",
+            company_name=company,
+            description_text="Legacy Python role.",
+            url=f"https://www.arbeitnow.co.uk/jobs/{token}/stale",
+            location="London, United Kingdom",
+            country_code="GB",
+            posted_at=datetime.now(tz=UTC) - timedelta(days=30),
+        )
+    )
 
     async def run() -> None:
         pool = create_pool(database_url, min_size=1, max_size=2)
@@ -371,6 +419,21 @@ def test_rollups_sql_integration_round_trip() -> None:
             await ensure_analysis_schema(pool)
             await ensure_rollups_schema(pool)
             await upsert_job_postings(pool, postings)
+
+            async with pool.connection() as conn, conn.transaction():
+                await conn.execute(
+                    """
+                    INSERT INTO ingestion_schedule (source_key, source, status, last_success_at)
+                    VALUES (%s, 'arbeitnow', 'idle', NOW())
+                    ON CONFLICT (source_key) DO UPDATE SET last_success_at = NOW()
+                    """,
+                    (source_key,),
+                )
+                await conn.execute(
+                    "UPDATE job_postings SET last_seen_at = NOW() - INTERVAL '20 days' "
+                    "WHERE fingerprint = %s",
+                    (stale_fp,),
+                )
 
             pending = await fetch_postings_for_enrichment(
                 pool, target_version=CURRENT_ENRICHMENT_VERSION, limit=500
@@ -383,15 +446,49 @@ def test_rollups_sql_integration_round_trip() -> None:
             result = await run_rollups_cycle(pool, min_salary_sample=5, min_skill_pair_count=3)
             assert result.status == "completed"
 
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT is_active, expired_at FROM job_postings WHERE fingerprint = %s",
+                    (stale_fp,),
+                )
+                stale_state = await cur.fetchone()
+            assert (
+                stale_state is not None and stale_state[0] is False and stale_state[1] is not None
+            )
+
             series = await get_snapshot_series(
                 pool, country_code="GB", role_family="backend_engineering", limit=5
             )
             assert series and series[0].active_postings >= 5
             assert series[0].salary_usd_median is not None
+            assert series[0].median_days_open is not None and series[0].median_days_open >= 9.0
+
+            tools = {t.name: t for t in build_market_tools(pool, min_salary_sample=5)}
+            overview = await tools["get_market_overview"].ainvoke({})
+            assert overview["ok"] is True
+            snapshot = await tools["get_market_snapshot"].ainvoke(
+                {"country_code": "GB", "role_family": "backend_engineering"}
+            )
+            assert snapshot["ok"] is True and snapshot["mode"] == "rollup"
+            skill_res = await tools["get_skill_insights"].ainvoke(
+                {"skill": "pytest", "country_code": "GB", "role_family": "backend_engineering"}
+            )
+            assert skill_res["ok"] is True and skill_res["found"] is True
+            board_res = await tools["get_skill_insights"].ainvoke(
+                {"country_code": "GB", "role_family": "backend_engineering"}
+            )
+            assert board_res["ok"] is True and board_res["mode"] == "leaderboard"
+            search_res = await tools["search_indexed_jobs"].ainvoke(
+                {"skills": ["postgres", "pytest"], "country_code": "GB", "limit": 5}
+            )
+            assert search_res["ok"] is True and search_res["total_matches"] >= 5
         finally:
             async with pool.connection() as conn, conn.transaction():
                 for fp in fps:
                     await conn.execute("DELETE FROM job_postings WHERE fingerprint = %s", (fp,))
+                await conn.execute(
+                    "DELETE FROM ingestion_schedule WHERE source_key = %s", (source_key,)
+                )
             await pool.close()
 
     asyncio.run(run())

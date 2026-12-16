@@ -15,8 +15,14 @@ from langchain_core.tools import BaseTool, tool
 from psycopg_pool import AsyncConnectionPool
 
 from data.enrich.skills import SkillCategory, canonicalize_skill_token
-from data.rollups.compute import compute_hiring_outlook, confidence_from_sample_size
+from data.rollups.compute import (
+    compute_hiring_outlook,
+    confidence_from_sample_size,
+    format_attribution_rows,
+    format_attribution_source,
+)
 from db.rollups import (
+    get_rising_skill_stats,
     get_single_skill_stat,
     get_skill_pairs,
     get_skill_top_roles,
@@ -204,46 +210,8 @@ def _extract_attributions_from_refs(source_refs_list: list[Any]) -> list[dict[st
             if clean_url in seen:
                 continue
             seen.add(clean_url)
-            display = str(source_name).title()
-            sources.append(
-                {"title": f"{display} job listings", "source_name": display, "url": clean_url}
-            )
+            sources.append(format_attribution_source(str(source_name), clean_url))
     return sources
-
-
-async def _query_attributions_for_slice(
-    pool: AsyncConnectionPool,
-    *,
-    country_code: str,
-    role_family: str,
-) -> list[dict[str, str]]:
-    clauses = ["jp.is_active = TRUE", "ref.value->>'attribution_url' IS NOT NULL"]
-    params: list[Any] = []
-    if country_code != "ALL":
-        clauses.append("jp.country_code = %s")
-        params.append(country_code)
-    if role_family != "ALL":
-        clauses.append("jp.role_family = %s")
-        params.append(role_family)
-
-    sql = (
-        "SELECT DISTINCT ref.value->>'source', ref.value->>'attribution_url' "
-        "FROM job_postings AS jp, LATERAL jsonb_each(jp.source_refs) AS ref(key, value) "
-        f"WHERE {' AND '.join(clauses)} "
-        "ORDER BY 1 ASC LIMIT 10"
-    )
-    async with pool.connection() as conn, conn.cursor() as cur:
-        await cur.execute(sql, params)
-        rows = await cur.fetchall()
-    return [
-        {
-            "title": f"{str(row[0]).title()} job listings",
-            "source_name": str(row[0]).title(),
-            "url": str(row[1]),
-        }
-        for row in rows
-        if row[0] and row[1]
-    ]
 
 
 def _build_posting_where(
@@ -337,7 +305,9 @@ async def _query_live_slice_snapshot(
         PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY salary_annual_usd_mid)
             FILTER (WHERE salary_annual_usd_mid IS NOT NULL) AS salary_usd_p75,
         PERCENTILE_CONT(0.50) WITHIN GROUP (
-            ORDER BY GREATEST(EXTRACT(EPOCH FROM (last_seen_at - first_seen_at)) / 86400.0, 0)
+            ORDER BY GREATEST(
+                EXTRACT(EPOCH FROM (NOW() - COALESCE(posted_at, first_seen_at))) / 86400.0, 0
+            )
         ) AS median_days_open
     FROM job_postings
     WHERE {where_sql}
@@ -463,15 +433,7 @@ async def _query_live_slice_snapshot(
             }
             for r in employer_rows
         ],
-        "attribution_sources": [
-            {
-                "title": f"{str(r[0]).title()} job listings",
-                "source_name": str(r[0]).title(),
-                "url": str(r[1]),
-            }
-            for r in attr_rows
-            if r[0] and r[1]
-        ],
+        "attribution_sources": format_attribution_rows(attr_rows),
     }
     if active_postings < 10:
         response["coverage_note"] = (
@@ -556,15 +518,7 @@ def build_market_tools(
             ],
             "last_rollup_at": _iso(meta[0]) if meta else None,
             "fx_as_of_date": _iso(meta[1]) if meta else None,
-            "attribution_sources": [
-                {
-                    "title": f"{str(r[0]).title()} job listings",
-                    "source_name": str(r[0]).title(),
-                    "url": str(r[1]),
-                }
-                for r in attr_rows
-                if r[0] and r[1]
-            ],
+            "attribution_sources": format_attribution_rows(attr_rows),
         }
 
     @tool
@@ -624,9 +578,6 @@ def build_market_tools(
                     )
                     top_employers = await get_top_employers(
                         pool, country_code=cc, role_family=rf, limit=5
-                    )
-                    attributions = await _query_attributions_for_slice(
-                        pool, country_code=cc, role_family=rf
                     )
                     trend_points = [
                         {
@@ -690,7 +641,7 @@ def build_market_tools(
                             }
                             for e in top_employers
                         ],
-                        "attribution_sources": attributions,
+                        "attribution_sources": latest.source_attributions,
                     }
                     if latest.active_postings < 10:
                         response["coverage_note"] = (
@@ -783,7 +734,8 @@ def build_market_tools(
                 baseline_series = await get_snapshot_series(
                     pool, country_code=cc, role_family=rf, limit=1
                 )
-                baseline_median = baseline_series[0].salary_usd_median if baseline_series else None
+                baseline_snap = baseline_series[0] if baseline_series else None
+                baseline_median = baseline_snap.salary_usd_median if baseline_snap else None
                 premium: dict[str, Any] | None = None
                 if (
                     stat.salary_usd_median is not None
@@ -825,6 +777,9 @@ def build_market_tools(
                     "salary_premium_vs_slice": premium,
                     "co_occurring_skills": pairs,
                     "top_role_families": top_roles,
+                    "attribution_sources": (
+                        baseline_snap.source_attributions if baseline_snap is not None else []
+                    ),
                 }
 
             stats = await get_top_skill_stats(
@@ -834,11 +789,16 @@ def build_market_tools(
                 category=cat,
                 limit=clamped_limit,
             )
-            rising = sorted(
-                (s for s in stats if s.trend_delta_pct is not None and s.trend_delta_pct > 0),
-                key=lambda s: (s.trend_delta_pct or 0.0, s.posting_count),
-                reverse=True,
-            )[:5]
+            rising = await get_rising_skill_stats(
+                pool,
+                country_code=cc,
+                role_family=rf,
+                category=cat,
+                limit=5,
+            )
+            snapshot_head = await get_snapshot_series(
+                pool, country_code=cc, role_family=rf, limit=1
+            )
             return {
                 "ok": True,
                 "mode": "leaderboard",
@@ -866,6 +826,9 @@ def build_market_tools(
                     }
                     for s in rising
                 ],
+                "attribution_sources": (
+                    snapshot_head[0].source_attributions if snapshot_head else []
+                ),
             }
         except Exception:
             logger.exception("get_skill_insights failed")
