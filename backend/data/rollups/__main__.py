@@ -25,20 +25,33 @@ async def _main() -> int:
     )
     settings = Settings()
     if not settings.database_configured:
-        logger.error("DATABASE_URL is not configured; cannot run market rollups.")
+        logger.error("No database configured; cannot run market rollups.")
         return 1
 
+    direct_url = settings.resolved_database_url
+    pooled_url = settings.resolved_pooled_database_url
     pool = create_pool(
-        settings.resolved_database_url,
+        pooled_url,
         min_size=settings.database_pool_min_size,
         max_size=settings.database_pool_max_size,
     )
     await pool.open()
     try:
         await check_connection(pool)
-        await ensure_jobs_schema(pool)
-        await ensure_analysis_schema(pool)
-        await ensure_rollups_schema(pool)
+        if direct_url == pooled_url:
+            await ensure_jobs_schema(pool)
+            await ensure_analysis_schema(pool)
+            await ensure_rollups_schema(pool)
+        else:
+            # DDL bypasses the server-side pooler; the work below uses pooled ops.
+            migration_pool = create_pool(direct_url, min_size=1, max_size=1)
+            await migration_pool.open()
+            try:
+                await ensure_jobs_schema(migration_pool)
+                await ensure_analysis_schema(migration_pool)
+                await ensure_rollups_schema(migration_pool)
+            finally:
+                await migration_pool.close()
         result = await run_rollups_cycle(
             pool,
             interval_seconds=settings.analysis_rollup_interval_hours * 3600.0,

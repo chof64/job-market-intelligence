@@ -88,7 +88,10 @@ def test_dotenv_typo_rejected(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
 def test_database_defaults_to_unconfigured() -> None:
     settings = Settings()
     assert settings.database_url == ""
+    assert settings.database_pooled_url == ""
     assert settings.database_configured is False
+    assert settings.resolved_database_url == ""
+    assert settings.resolved_pooled_database_url == ""
     assert settings.database_pool_min_size == 1
     assert settings.database_pool_max_size == 10
 
@@ -98,6 +101,10 @@ def test_database_url_loads_from_env(monkeypatch: MonkeyPatch) -> None:
     settings = Settings()
     assert settings.database_configured is True
     assert settings.resolved_database_url == "postgresql://postgres:postgres@localhost:5432/jmi"
+    # Pooled operations fall back to the direct URL when unset.
+    assert (
+        settings.resolved_pooled_database_url == "postgresql://postgres:postgres@localhost:5432/jmi"
+    )
 
 
 def test_blank_database_url_means_unconfigured(monkeypatch: MonkeyPatch) -> None:
@@ -112,6 +119,42 @@ def test_non_postgres_database_url_rejected() -> None:
         Settings(database_url="mysql://localhost/db")
 
 
+def test_pooled_url_used_for_operations_when_set(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/jmi")
+    monkeypatch.setenv("DATABASE_POOLED_URL", "postgresql://postgres:postgres@localhost:6543/jmi")
+    settings = Settings()
+    assert settings.database_configured is True
+    assert settings.resolved_database_url == "postgresql://postgres:postgres@localhost:5432/jmi"
+    assert (
+        settings.resolved_pooled_database_url == "postgresql://postgres:postgres@localhost:6543/jmi"
+    )
+
+
+def test_blank_pooled_url_falls_back_to_direct(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/jmi")
+    monkeypatch.setenv("DATABASE_POOLED_URL", "   ")
+    settings = Settings()
+    assert settings.database_pooled_url == ""
+    assert (
+        settings.resolved_pooled_database_url == "postgresql://postgres:postgres@localhost:5432/jmi"
+    )
+
+
+def test_pooled_url_alone_configures_database(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_POOLED_URL", "postgresql://postgres:postgres@localhost:6543/jmi")
+    settings = Settings()
+    assert settings.database_configured is True
+    assert (
+        settings.resolved_pooled_database_url == "postgresql://postgres:postgres@localhost:6543/jmi"
+    )
+    assert settings.resolved_database_url == "postgresql://postgres:postgres@localhost:6543/jmi"
+
+
+def test_non_postgres_pooled_url_rejected() -> None:
+    with pytest.raises(ValidationError, match="DATABASE_POOLED_URL"):
+        Settings(database_pooled_url="mysql://localhost/db")
+
+
 def test_pool_min_above_max_rejected() -> None:
     with pytest.raises(ValidationError, match="DATABASE_POOL_MIN_SIZE"):
         Settings(database_pool_min_size=5, database_pool_max_size=2)
@@ -120,6 +163,12 @@ def test_pool_min_above_max_rejected() -> None:
 def test_database_typo_rejected_with_hint(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE_UR", "postgresql://localhost/db")
     with pytest.raises(ValidationError, match="did you mean DATABASE_URL"):
+        Settings()
+
+
+def test_pooled_url_typo_rejected_with_hint(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_POOLED_UR", "postgresql://localhost/db")
+    with pytest.raises(ValidationError, match="did you mean DATABASE_POOLED_URL"):
         Settings()
 
 

@@ -53,7 +53,7 @@ def create_app() -> FastAPI:
 
     app.state.settings = settings
     # Default until lifespan runs: keeps TestClient use without a lifespan
-    # context working, and stays active when DATABASE_URL is unset.
+    # context working, and stays active when no database is configured.
     app.state.checkpointer = InMemorySaver()
     app.state.llm_factory = get_chat_model
     app.state.general_graph = None
