@@ -1,7 +1,7 @@
 import difflib
 import os
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Env prefixes owned by this app. Vars under these prefixes that look like
@@ -53,9 +53,14 @@ class Settings(BaseSettings):
     # under the frontend's 30s idle timeout so healthy turns never look stalled.
     chat_stream_heartbeat_seconds: float = Field(default=10.0, gt=0)
 
-    # Postgres connection string. Empty means no database: the app runs with
-    # an in-memory checkpointer and no pool.
+    # Direct Postgres connection string, used for migrations/DDL. Empty means
+    # no database (unless DATABASE_POOLED_URL is set): the app runs with an
+    # in-memory checkpointer and no pool.
     database_url: str = ""
+    # Optional server-side-pooled Postgres connection string (e.g. Supabase
+    # pooler), used for normal operations. Empty means fall back to
+    # DATABASE_URL.
+    database_pooled_url: str = ""
     database_pool_min_size: int = Field(default=1, ge=1)
     database_pool_max_size: int = Field(default=10, ge=1)
 
@@ -85,7 +90,7 @@ class Settings(BaseSettings):
     tinyfish_search_per_minute: int = Field(default=30, ge=1)
     tinyfish_fetch_urls_per_minute: int = Field(default=150, ge=1)
 
-    # Background job-board ingestion scheduler (only active when DATABASE_URL is set).
+    # Background job-board ingestion scheduler (only active when a database is configured).
     ingest_enabled: bool = True
     ingest_interval_hours: float = Field(default=24.0, gt=0)
     ingest_max_pages: int = Field(default=10, ge=1, le=200)
@@ -93,7 +98,7 @@ class Settings(BaseSettings):
     ingest_timeout_seconds: float = Field(default=30.0, gt=0)
     ingest_max_retries: int = Field(default=2, ge=0, le=10)
 
-    # Background enrichment & market analysis scheduler (only active when DATABASE_URL is set).
+    # Background enrichment & market analysis scheduler (only active when a database is configured).
     analysis_enabled: bool = True
     analysis_enrich_interval_hours: float = Field(default=1.0, gt=0)
     analysis_enrich_batch_size: int = Field(default=200, ge=1, le=1000)
@@ -105,13 +110,15 @@ class Settings(BaseSettings):
     analysis_min_salary_sample: int = Field(default=5, ge=1, le=100)
     analysis_min_skill_pair_count: int = Field(default=3, ge=1, le=50)
 
-    @field_validator("database_url")
+    @field_validator("database_url", "database_pooled_url")
     @classmethod
-    def _validate_database_url(cls, value: str) -> str:
+    def _validate_database_url(cls, value: str, info: ValidationInfo) -> str:
         """Strip the URL and reject non-empty values with a non-Postgres scheme."""
         stripped = value.strip()
         if stripped and not stripped.startswith(("postgresql://", "postgres://")):
-            raise ValueError("DATABASE_URL must start with postgresql:// or postgres://.")
+            raise ValueError(
+                f"{info.field_name.upper()} must start with postgresql:// or postgres://."
+            )
         return stripped
 
     @model_validator(mode="after")
@@ -178,12 +185,20 @@ class Settings(BaseSettings):
     @property
     def database_configured(self) -> bool:
         """Return whether a Postgres database URL is configured."""
-        return bool(self.database_url.strip())
+        return bool(self.database_url.strip() or self.database_pooled_url.strip())
 
     @property
     def resolved_database_url(self) -> str:
-        """Return the effective Postgres connection string."""
-        return self.database_url.strip()
+        """Return the direct Postgres connection string, for migrations/DDL."""
+        return self.database_url.strip() or self.database_pooled_url.strip()
+
+    @property
+    def resolved_pooled_database_url(self) -> str:
+        """Return the pooled connection string for normal operations.
+
+        Falls back to DATABASE_URL when DATABASE_POOLED_URL is unset.
+        """
+        return self.database_pooled_url.strip() or self.database_url.strip()
 
     @property
     def tinyfish_configured(self) -> bool:

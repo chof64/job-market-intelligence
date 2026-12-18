@@ -158,6 +158,95 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
     ]
 
 
+def test_lifespan_with_split_urls_uses_pooled_for_runtime_direct_for_migrations(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    direct = "postgresql://postgres:postgres@localhost:5432/jmi"
+    pooled = "postgresql://postgres:postgres@localhost:6543/jmi"
+
+    class FakePool:
+        kind = "app"
+
+        def __init__(self, url: str, **kwargs: Any) -> None:
+            self.url = url
+            self.kwargs = kwargs
+
+        async def open(self) -> None:
+            events.append(f"{self.kind}:{self.url}:open")
+
+        async def close(self) -> None:
+            events.append(f"{self.kind}:{self.url}:close")
+
+    class FakeCheckpointerPool(FakePool):
+        kind = "checkpointer"
+
+    checkpointer_pools: list[FakeCheckpointerPool] = []
+
+    def fake_create_checkpointer_pool(url: str) -> FakeCheckpointerPool:
+        pool = FakeCheckpointerPool(url)
+        checkpointer_pools.append(pool)
+        return pool
+
+    async def fake_check(pool: Any) -> None:
+        events.append(f"check:{pool.url}")
+
+    async def fake_schema(name: str, pool: Any) -> None:
+        events.append(f"{name}:{pool.url}")
+
+    class FakeSaver:
+        def __init__(self, conn: Any) -> None:
+            self.conn = conn
+            events.append(f"saver:built:{conn.url}")
+
+        async def setup(self) -> None:
+            events.append(f"setup:{self.conn.url}")
+
+    monkeypatch.setattr(db.lifespan, "create_pool", FakePool)
+    monkeypatch.setattr(db.lifespan, "create_checkpointer_pool", fake_create_checkpointer_pool)
+    monkeypatch.setattr(db.lifespan, "check_connection", fake_check)
+    monkeypatch.setattr(
+        db.lifespan, "ensure_jobs_schema", lambda pool: fake_schema("jobs_schema", pool)
+    )
+    monkeypatch.setattr(
+        db.lifespan, "ensure_analysis_schema", lambda pool: fake_schema("analysis_schema", pool)
+    )
+    monkeypatch.setattr(
+        db.lifespan, "ensure_rollups_schema", lambda pool: fake_schema("rollups_schema", pool)
+    )
+    monkeypatch.setattr(db.lifespan, "ResilientAsyncPostgresSaver", FakeSaver)
+
+    settings = Settings(database_url=direct, database_pooled_url=pooled)
+
+    async def run() -> None:
+        async with database_lifespan(settings) as handles:
+            assert isinstance(handles.pool, FakePool)
+            assert handles.pool.url == pooled
+            assert isinstance(handles.checkpointer, FakeSaver)
+            # The runtime saver binds to the pooled checkpointer pool.
+            assert handles.checkpointer.conn is checkpointer_pools[0]
+            assert handles.checkpointer.conn.url == pooled
+
+    asyncio.run(run())
+    assert events == [
+        f"app:{pooled}:open",
+        f"checkpointer:{pooled}:open",
+        f"check:{pooled}",
+        f"app:{direct}:open",
+        f"jobs_schema:{direct}",
+        f"analysis_schema:{direct}",
+        f"rollups_schema:{direct}",
+        f"app:{direct}:close",
+        f"checkpointer:{direct}:open",
+        f"saver:built:{direct}",
+        f"setup:{direct}",
+        f"checkpointer:{direct}:close",
+        f"saver:built:{pooled}",
+        f"checkpointer:{pooled}:close",
+        f"app:{pooled}:close",
+    ]
+
+
 def test_app_lifespan_without_database_keeps_memory_checkpointer() -> None:
     app = create_app()
     with TestClient(app) as client:

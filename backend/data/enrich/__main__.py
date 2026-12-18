@@ -25,19 +25,31 @@ async def _main() -> int:
     )
     settings = Settings()
     if not settings.database_configured:
-        logger.error("DATABASE_URL is not configured; cannot run enrichment backfill.")
+        logger.error("No database configured; cannot run enrichment backfill.")
         return 1
 
+    direct_url = settings.resolved_database_url
+    pooled_url = settings.resolved_pooled_database_url
     pool = create_pool(
-        settings.resolved_database_url,
+        pooled_url,
         min_size=settings.database_pool_min_size,
         max_size=settings.database_pool_max_size,
     )
     await pool.open()
     try:
         await check_connection(pool)
-        await ensure_jobs_schema(pool)
-        await ensure_analysis_schema(pool)
+        if direct_url == pooled_url:
+            await ensure_jobs_schema(pool)
+            await ensure_analysis_schema(pool)
+        else:
+            # DDL bypasses the server-side pooler; the work below uses pooled ops.
+            migration_pool = create_pool(direct_url, min_size=1, max_size=1)
+            await migration_pool.open()
+            try:
+                await ensure_jobs_schema(migration_pool)
+                await ensure_analysis_schema(migration_pool)
+            finally:
+                await migration_pool.close()
         async with JobBoardHttpClient(
             timeout_seconds=settings.ingest_timeout_seconds,
             max_retries=settings.ingest_max_retries,
