@@ -2,8 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 process.env.VITE_API_BASE_URL = "https://api.example.test";
 
-const { CHAT_IDLE_TIMEOUT_MS, GENERIC_CHAT_ERROR, sendChatMessage, streamChatMessage } =
-  await import("./chat");
+const {
+  CHAT_IDLE_TIMEOUT_MS,
+  GENERIC_CHAT_ERROR,
+  fetchThreadHistory,
+  resolveThreads,
+  sendChatMessage,
+  streamChatMessage,
+  ThreadNotFoundError,
+} = await import("./chat");
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -344,5 +351,103 @@ describe("streamChatMessage", () => {
 describe("CHAT_IDLE_TIMEOUT_MS", () => {
   test("leaves headroom for several 10s server heartbeats", () => {
     expect(CHAT_IDLE_TIMEOUT_MS).toBe(30_000);
+  });
+});
+
+describe("fetchThreadHistory", () => {
+  const history = {
+    thread_id: "thread-1",
+    title: "Hello",
+    created_at: null,
+    last_active_at: null,
+    message_count: 2,
+    messages: [
+      {
+        seq: 1,
+        role: "user",
+        content: "Hello",
+        blocks: [],
+        next_prompts: [],
+        tools_used: [],
+        created_at: null,
+      },
+    ],
+  };
+
+  test("gets /chat/<id> and returns the parsed history", async () => {
+    let lastUrl = "";
+    mockFetch(new Response(JSON.stringify(history), { status: 200 }), (url) => {
+      lastUrl = url;
+    });
+
+    const result = await fetchThreadHistory("thread-1");
+
+    expect(lastUrl).toBe("https://api.example.test/chat/thread-1");
+    expect(result).toEqual(history);
+  });
+
+  test("maps 404 to ThreadNotFoundError", async () => {
+    mockFetch(new Response(JSON.stringify({ detail: "nope" }), { status: 404 }));
+
+    const error = await fetchThreadHistory("missing").catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ThreadNotFoundError);
+  });
+
+  test("maps other failures to generic messages without server detail", async () => {
+    mockFetch(
+      new Response(JSON.stringify({ detail: "pg connection string postgres://..." }), {
+        status: 502,
+      }),
+    );
+
+    const error = await fetchThreadHistory("thread-1").catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(GENERIC_CHAT_ERROR);
+    expect((error as Error).message).not.toContain("postgres://");
+  });
+});
+
+describe("resolveThreads", () => {
+  test("posts known ids and returns summaries", async () => {
+    let lastUrl = "";
+    let lastBody = "";
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      lastUrl = String(input);
+      lastBody = String(init?.body);
+      return new Response(
+        JSON.stringify({ threads: [{ thread_id: "a", title: "A" }] }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const result = await resolveThreads(["a", "b"]);
+
+    expect(lastUrl).toBe("https://api.example.test/chat/threads/resolve");
+    expect(JSON.parse(lastBody)).toEqual({ thread_ids: ["a", "b"] });
+    expect(result).toEqual([{ thread_id: "a", title: "A" }]);
+  });
+
+  test("returns null on failures so the sidebar keeps local titles", async () => {
+    mockFetch(new Response("unavailable", { status: 503 }));
+    expect(await resolveThreads(["a"])).toBeNull();
+
+    mockFetch(new Response("boom", { status: 502 }));
+    expect(await resolveThreads(["a"])).toBeNull();
+
+    globalThis.fetch = (async () => {
+      throw new TypeError("Failed to fetch");
+    }) as typeof fetch;
+    expect(await resolveThreads(["a"])).toBeNull();
+  });
+
+  test("returns empty without fetching when no ids are known", async () => {
+    let called = false;
+    globalThis.fetch = (async () => {
+      called = true;
+      throw new Error("must not fetch");
+    }) as typeof fetch;
+
+    expect(await resolveThreads([])).toEqual([]);
+    expect(called).toBe(false);
   });
 });

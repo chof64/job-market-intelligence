@@ -5,13 +5,21 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from api.config import Settings
+from db.chat import get_thread_history, resolve_threads, save_chat_turn
 from providers.llm import LLMConfigurationError, LLMStreamTimeoutError
-from schemas.chat import ChatRequest, ChatResponse
+from schemas.chat import (
+    ChatRequest,
+    ChatResponse,
+    ChatThreadHistory,
+    ResolveThreadsRequest,
+    ResolveThreadsResponse,
+)
 from tools import get_general_tools
 from workflows.general import build_general_graph
 from workflows.router import run_chat_stream, run_chat_turn
@@ -30,6 +38,44 @@ PUBLIC_TIMEOUT = (
     "The request took too long to complete. Please try again or simplify your question."
 )
 PUBLIC_UPSTREAM_ERROR = "Something went wrong while processing your request. Please try again."
+PUBLIC_THREAD_NOT_FOUND = "This chat thread was not found. It may have expired."
+
+
+def _get_pool(request: Request) -> Any | None:
+    """Return the Postgres pool, or None when no database is configured."""
+    db = getattr(request.app.state, "db", None)
+    return getattr(db, "pool", None) if db is not None else None
+
+
+async def _persist_chat_turn(
+    request: Request,
+    *,
+    user_message: str,
+    thread_id: str,
+    assistant_message: str,
+    blocks: list[dict[str, Any]],
+    next_prompts: list[str],
+    tools_used: list[str],
+) -> None:
+    """Best-effort persistence of one completed turn; never fails the turn."""
+    pool = _get_pool(request)
+    if pool is None:
+        return
+    settings: Settings = request.app.state.settings
+    try:
+        await save_chat_turn(
+            pool,
+            thread_id=thread_id,
+            user_message=user_message,
+            assistant_message=assistant_message,
+            retention_days=settings.session_retention_days,
+            checkpointer=getattr(request.app.state, "checkpointer", None),
+            blocks=blocks,
+            next_prompts=next_prompts,
+            tools_used=tools_used,
+        )
+    except Exception:
+        logger.warning("Failed to persist chat turn for thread %s", thread_id, exc_info=True)
 
 
 def _get_or_create_graph(request: Request) -> Any:
@@ -96,7 +142,17 @@ async def chat_turn(payload: ChatRequest, request: Request) -> ChatResponse:
             await watch_task
         except asyncio.CancelledError:
             logger.debug("Disconnect watcher stopped after turn completed")
-        return turn_task.result()
+        result = turn_task.result()
+        await _persist_chat_turn(
+            request,
+            user_message=payload.message,
+            thread_id=result.thread_id,
+            assistant_message=result.message,
+            blocks=[block.model_dump() for block in result.blocks],
+            next_prompts=list(result.next_prompts),
+            tools_used=list(result.tools_used),
+        )
+        return result
     except asyncio.CancelledError:
         turn_task.cancel()
         watch_task.cancel()
@@ -147,6 +203,26 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
                 if await request.is_disconnected():
                     logger.debug("Chat stream cancelled after client disconnect")
                     return
+                if name == "complete" and isinstance(data, dict):
+                    # Persist only the terminal payload so aborted streams
+                    # never leave a half assistant turn in history.
+                    await _persist_chat_turn(
+                        request,
+                        user_message=payload.message,
+                        thread_id=str(data.get("thread_id", "")),
+                        assistant_message=str(data.get("message", "")),
+                        blocks=[
+                            block for block in data.get("blocks", []) if isinstance(block, dict)
+                        ],
+                        next_prompts=[
+                            prompt
+                            for prompt in data.get("next_prompts", [])
+                            if isinstance(prompt, str)
+                        ],
+                        tools_used=[
+                            tool for tool in data.get("tools_used", []) if isinstance(tool, str)
+                        ],
+                    )
                 yield f"event: {name}\ndata: {json.dumps(data)}\n\n"
         except LLMStreamTimeoutError as exc:
             # Before TimeoutError: provider slowness reports its own budget,
@@ -167,3 +243,54 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/{thread_id}", response_model=ChatThreadHistory)
+async def get_chat_thread(thread_id: UUID, request: Request) -> ChatThreadHistory:
+    """Fetch one unlisted thread with its persisted history.
+
+    Any fetch counts as interaction and bumps last_active_at. Missing,
+    expired, or not-yet-persisted threads return 404.
+    """
+    pool = _get_pool(request)
+    if pool is None:
+        raise HTTPException(status_code=404, detail=PUBLIC_THREAD_NOT_FOUND)
+    settings: Settings = request.app.state.settings
+    try:
+        history = await get_thread_history(
+            pool,
+            str(thread_id),
+            retention_days=settings.session_retention_days,
+            checkpointer=getattr(request.app.state, "checkpointer", None),
+        )
+    except Exception:
+        logger.exception("Chat thread fetch failed for workflow=general")
+        raise HTTPException(status_code=502, detail=PUBLIC_UPSTREAM_ERROR) from None
+    if history is None:
+        raise HTTPException(status_code=404, detail=PUBLIC_THREAD_NOT_FOUND)
+    return history
+
+
+@router.post("/threads/resolve", response_model=ResolveThreadsResponse)
+async def resolve_chat_threads(
+    payload: ResolveThreadsRequest, request: Request
+) -> ResolveThreadsResponse:
+    """Resolve caller-known thread ids to sidebar summaries (no global list).
+
+    Omits missing and expired threads so the client can prune them. Returns
+    503 without a database so clients keep local titles instead of pruning.
+    """
+    pool = _get_pool(request)
+    if pool is None:
+        raise HTTPException(status_code=503, detail=PUBLIC_SERVICE_UNAVAILABLE)
+    settings: Settings = request.app.state.settings
+    try:
+        threads = await resolve_threads(
+            pool,
+            payload.thread_ids,
+            retention_days=settings.session_retention_days,
+        )
+    except Exception:
+        logger.exception("Chat thread resolve failed for workflow=general")
+        raise HTTPException(status_code=502, detail=PUBLIC_UPSTREAM_ERROR) from None
+    return ResolveThreadsResponse(threads=threads)

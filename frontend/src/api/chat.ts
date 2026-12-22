@@ -19,6 +19,39 @@ export interface ChatRequestPayload {
   thread_id?: string | null;
 }
 
+export interface ChatHistoryMessage {
+  seq: number;
+  role: "user" | "assistant";
+  content: string;
+  blocks: ResponseBlock[];
+  next_prompts: string[];
+  tools_used: string[];
+  created_at: string | null;
+}
+
+export interface ChatThreadHistory {
+  thread_id: string;
+  title: string;
+  created_at: string | null;
+  last_active_at: string | null;
+  message_count: number;
+  messages: ChatHistoryMessage[];
+}
+
+export interface ChatThreadSummary {
+  thread_id: string;
+  title: string;
+  last_active_at: string | null;
+  message_count: number;
+}
+
+export class ThreadNotFoundError extends Error {
+  constructor() {
+    super("This chat couldn't be found. It may have expired after 7 days without activity.");
+    this.name = "ThreadNotFoundError";
+  }
+}
+
 // Idle deadline for the SSE stream. Any bytes from the server (heartbeat
 // ping, sent every 10s) reset it, so slow-but-alive turns never abort.
 // There is no total deadline: the server's own safety cap ends truly
@@ -308,4 +341,75 @@ export async function sendChatMessage(
   options?: SendChatMessageOptions,
 ): Promise<ChatResponse> {
   return streamChatMessage(payload, {}, signal, options);
+}
+
+function requireApiBaseUrl(): string {
+  if (!API_BASE_URL) {
+    // Build/deploy misconfiguration: keep the env var name out of the UI.
+    throw new Error(SERVICE_UNAVAILABLE_ERROR, {
+      cause: new Error("VITE_API_BASE_URL is not configured."),
+    });
+  }
+  return API_BASE_URL;
+}
+
+export async function fetchThreadHistory(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<ChatThreadHistory> {
+  const baseUrl = requireApiBaseUrl();
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/chat/${encodeURIComponent(threadId)}`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal,
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
+    throw new Error("Lost connection to the chat server.", { cause: err });
+  }
+  if (response.status === 404) {
+    throw new ThreadNotFoundError();
+  }
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response));
+  }
+  return (await response.json()) as ChatThreadHistory;
+}
+
+export async function resolveThreads(
+  threadIds: string[],
+  signal?: AbortSignal,
+): Promise<ChatThreadSummary[] | null> {
+  if (threadIds.length === 0) {
+    return [];
+  }
+  const baseUrl = requireApiBaseUrl();
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/chat/threads/resolve`, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ thread_ids: threadIds }),
+      signal,
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
+    // Sidebar hydration is auxiliary: any transport failure keeps local titles.
+    return null;
+  }
+  if (!response.ok) {
+    // 503 means no database (keep local); other failures also keep local.
+    return null;
+  }
+  const body = (await response.json()) as { threads?: ChatThreadSummary[] };
+  return Array.isArray(body.threads) ? body.threads : [];
 }

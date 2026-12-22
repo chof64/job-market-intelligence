@@ -1,11 +1,17 @@
 """Shared Pydantic schemas for API requests, responses, and workflow payloads."""
 
 from schemas.chat import (
+    ChatHistoryMessage,
     ChatRequest,
     ChatResponse,
+    ChatThreadHistory,
+    ChatThreadSummary,
     MarkdownBlock,
     OpenUIBlock,
+    ResolveThreadsRequest,
+    ResolveThreadsResponse,
     ResponseBlock,
+    normalize_thread_id_value,
 )
 from schemas.jobs import (
     EmploymentType,
@@ -22,8 +28,11 @@ from schemas.jobs import (
 )
 
 __all__ = [
+    "ChatHistoryMessage",
     "ChatRequest",
     "ChatResponse",
+    "ChatThreadHistory",
+    "ChatThreadSummary",
     "EmploymentType",
     "IngestionRunResult",
     "IngestionRunStatus",
@@ -31,6 +40,8 @@ __all__ = [
     "MarkdownBlock",
     "NormalizedJobPosting",
     "OpenUIBlock",
+    "ResolveThreadsRequest",
+    "ResolveThreadsResponse",
     "ResponseBlock",
     "SalaryPeriod",
     "ScheduleStatus",
@@ -38,4 +49,5 @@ __all__ = [
     "SourceDescriptor",
     "SourceRef",
     "WorkMode",
+    "normalize_thread_id_value",
 ]

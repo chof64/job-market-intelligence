@@ -111,6 +111,10 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
         _ = pool
         events.append("rollups_schema")
 
+    async def fake_chat_schema(pool: Any) -> None:
+        _ = pool
+        events.append("chat_schema")
+
     class FakeSaver:
         def __init__(self, conn: Any) -> None:
             self.conn = conn
@@ -125,6 +129,7 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
     monkeypatch.setattr(db.lifespan, "ensure_jobs_schema", fake_schema)
     monkeypatch.setattr(db.lifespan, "ensure_analysis_schema", fake_analysis_schema)
     monkeypatch.setattr(db.lifespan, "ensure_rollups_schema", fake_rollups_schema)
+    monkeypatch.setattr(db.lifespan, "ensure_chat_schema", fake_chat_schema)
     monkeypatch.setattr(db.lifespan, "ResilientAsyncPostgresSaver", FakeSaver)
 
     settings = Settings(
@@ -151,6 +156,7 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
         "jobs_schema",
         "analysis_schema",
         "rollups_schema",
+        "chat_schema",
         "saver:built",
         "setup",
         "checkpointer:close",
@@ -214,6 +220,9 @@ def test_lifespan_with_split_urls_uses_pooled_for_runtime_direct_for_migrations(
     monkeypatch.setattr(
         db.lifespan, "ensure_rollups_schema", lambda pool: fake_schema("rollups_schema", pool)
     )
+    monkeypatch.setattr(
+        db.lifespan, "ensure_chat_schema", lambda pool: fake_schema("chat_schema", pool)
+    )
     monkeypatch.setattr(db.lifespan, "ResilientAsyncPostgresSaver", FakeSaver)
 
     settings = Settings(database_url=direct, database_pooled_url=pooled)
@@ -236,6 +245,7 @@ def test_lifespan_with_split_urls_uses_pooled_for_runtime_direct_for_migrations(
         f"jobs_schema:{direct}",
         f"analysis_schema:{direct}",
         f"rollups_schema:{direct}",
+        f"chat_schema:{direct}",
         f"app:{direct}:close",
         f"checkpointer:{direct}:open",
         f"saver:built:{direct}",
