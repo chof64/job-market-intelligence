@@ -9,7 +9,7 @@ from api.config import Settings
 from api.routes import router as api_router
 from data.enrich import build_analysis_scheduler
 from data.ingest import build_ingestion_scheduler
-from db import database_lifespan
+from db import build_chat_cleanup_scheduler, database_lifespan
 from providers.llm import get_chat_model
 
 
@@ -35,6 +35,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
             scheduler.start()
         app.state.ingestion_scheduler = scheduler
+
+        cleanup_scheduler = None
+        if db.pool is not None:
+            cleanup_scheduler = build_chat_cleanup_scheduler(
+                db.pool,
+                app.state.settings.session_retention_days,
+                app.state.settings.session_cleanup_interval_hours * 3600.0,
+                checkpointer=db.checkpointer,
+            )
+            cleanup_scheduler.start()
+        app.state.chat_cleanup_scheduler = cleanup_scheduler
         try:
             yield
         finally:
@@ -44,6 +55,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if analysis_scheduler is not None:
                 await analysis_scheduler.stop()
             app.state.analysis_scheduler = None
+            if cleanup_scheduler is not None:
+                await cleanup_scheduler.stop()
+            app.state.chat_cleanup_scheduler = None
 
 
 def create_app() -> FastAPI:
@@ -59,6 +73,7 @@ def create_app() -> FastAPI:
     app.state.general_graph = None
     app.state.ingestion_scheduler = None
     app.state.analysis_scheduler = None
+    app.state.chat_cleanup_scheduler = None
 
     if settings.cors_origin_list:
         app.add_middleware(

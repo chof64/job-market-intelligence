@@ -12,6 +12,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from api.config import Settings
 from db.analysis import ensure_analysis_schema
+from db.chat import ensure_chat_schema
 from db.checkpointer import ResilientAsyncPostgresSaver, create_checkpointer_pool
 from db.jobs import ensure_jobs_schema
 from db.pool import check_connection, create_pool
@@ -84,10 +85,11 @@ async def database_lifespan(settings: Settings) -> AsyncIterator[Database]:
 
 
 async def _ensure_app_schema(pool: AsyncConnectionPool) -> None:
-    """Apply idempotent app DDL (jobs, analysis, and rollup tables)."""
+    """Apply idempotent app DDL (jobs, analysis, rollup, and chat tables)."""
     await ensure_jobs_schema(pool)
     await ensure_analysis_schema(pool)
     await ensure_rollups_schema(pool)
+    await ensure_chat_schema(pool)
 
 
 async def _ensure_app_schema_on_direct(direct_url: str) -> None:

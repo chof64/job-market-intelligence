@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Env prefixes owned by this app. Vars under these prefixes that look like
 # typos of known settings fail fast instead of being silently ignored.
-_TYPO_PREFIXES = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_", "INGEST_", "ANALYSIS_")
+_TYPO_PREFIXES = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_", "INGEST_", "ANALYSIS_", "SESSION_")
 
 # Default TinyFish API hosts. Single copy: field defaults, resolved_*
 # fallbacks, and providers/tinyfish.py all use these.
@@ -109,6 +109,12 @@ class Settings(BaseSettings):
     analysis_stale_posting_days: int = Field(default=14, ge=1, le=365)
     analysis_min_salary_sample: int = Field(default=5, ge=1, le=100)
     analysis_min_skill_pair_count: int = Field(default=3, ge=1, le=50)
+
+    # Unlisted chat thread retention (only active when a database is configured).
+    # Threads idle past this window are deleted with their messages and
+    # LangGraph checkpoints; any fetch or new turn counts as interaction.
+    session_retention_days: float = Field(default=7.0, gt=0)
+    session_cleanup_interval_hours: float = Field(default=24.0, gt=0)
 
     @field_validator("database_url", "database_pooled_url")
     @classmethod

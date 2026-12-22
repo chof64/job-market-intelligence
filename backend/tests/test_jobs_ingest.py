@@ -486,7 +486,15 @@ def test_app_lifespan_starts_and_stops_scheduler_when_db_configured(
         def trigger_now(self) -> None:
             events.append("analysis:trigger")
 
+    class FakeCleanupScheduler:
+        def start(self) -> None:
+            events.append("cleanup:start")
+
+        async def stop(self) -> None:
+            events.append("cleanup:stop")
+
     fake_analysis = FakeAnalysisScheduler()
+    fake_cleanup = FakeCleanupScheduler()
 
     @asynccontextmanager
     async def fake_db_lifespan(_settings: Settings):
@@ -508,15 +516,29 @@ def test_app_lifespan_starts_and_stops_scheduler_when_db_configured(
         "build_analysis_scheduler",
         lambda _pool, _settings: fake_analysis,
     )
+    monkeypatch.setattr(
+        api.main,
+        "build_chat_cleanup_scheduler",
+        lambda _pool, _retention_days, _interval_seconds, checkpointer=None: fake_cleanup,
+    )
 
     app = api.main.create_app()
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
         assert app.state.ingestion_scheduler is not None
         assert app.state.analysis_scheduler is fake_analysis
+        assert app.state.chat_cleanup_scheduler is fake_cleanup
 
     assert app.state.ingestion_scheduler is None
     assert app.state.analysis_scheduler is None
+    assert app.state.chat_cleanup_scheduler is None
     assert len(wired_callbacks) == 1
     assert wired_callbacks[0] == fake_analysis.trigger_now
-    assert events == ["analysis:start", "ingest:start", "ingest:stop", "analysis:stop"]
+    assert events == [
+        "analysis:start",
+        "ingest:start",
+        "cleanup:start",
+        "ingest:stop",
+        "analysis:stop",
+        "cleanup:stop",
+    ]

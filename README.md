@@ -12,6 +12,7 @@ Turn natural-language hiring queries into structured market briefs—or explore 
   * **Market Intelligence Workflow:** Handles role and location intake, pauses via human-in-the-loop (`interrupt` / `Command(resume=...)`) when a request is ambiguous, gathers and deduplicates postings (with bounded search-broadening retries), analyzes demand, pay, and skills in batches, and produces structured brief outputs.
   * **General Conversational Workflow:** A tool-enabled fallback flow for open-ended Q&A, database/corpus stats, and follow-up questions.
 * **Generative Chat UI (React + OpenUI):** Renders visual components tailored to context alongside conversational responses and follow-up prompt suggestions.
+* **Unlisted Chat Threads:** Every conversation gets a shareable `/chat/<uuid>` link with server-persisted history; anyone with the link can revisit and continue it, and idle threads expire after 7 days.
 * **Pre-Seeded Job Data & Checkpointing:** Normalizes listings from public job-board endpoints into a database for fast querying and stats, paired with LangGraph checkpointing for multi-turn state persistence.
 * **Provider-Agnostic LLM Configuration:** Connects to OpenAI-compatible chat endpoints configured via environment variables.
 
