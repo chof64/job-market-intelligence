@@ -214,12 +214,7 @@ export async function streamChatMessage(
   signal?: AbortSignal,
   options?: SendChatMessageOptions,
 ): Promise<ChatResponse> {
-  if (!API_BASE_URL) {
-    // Build/deploy misconfiguration: keep the env var name out of the UI.
-    throw new Error(SERVICE_UNAVAILABLE_ERROR, {
-      cause: new Error("VITE_API_BASE_URL is not configured."),
-    });
-  }
+  requireApiBaseUrl();
 
   const idleTimeoutMs = options?.idleTimeoutMs ?? CHAT_IDLE_TIMEOUT_MS;
 

@@ -104,16 +104,6 @@ export function saveSession(threadId: string, title: string): ChatSession[] {
   return persistSessions(next);
 }
 
-export function touchSession(threadId: string): ChatSession[] {
-  const id = threadId.toLowerCase();
-  const sessions = loadSessions();
-  const existing = sessions.find((session) => session.thread_id.toLowerCase() === id);
-  if (!existing) {
-    return sessions;
-  }
-  return saveSession(id, existing.title);
-}
-
 export function removeSession(threadId: string): ChatSession[] {
   const id = threadId.toLowerCase();
   const next = loadSessions().filter((session) => session.thread_id.toLowerCase() !== id);

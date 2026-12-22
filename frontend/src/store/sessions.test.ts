@@ -7,7 +7,6 @@ import {
   MAX_SESSIONS,
   removeSession,
   saveSession,
-  touchSession,
 } from "./sessions";
 
 // crypto.randomUUID() always generates v4 ids.
@@ -109,20 +108,9 @@ describe("saveSession / loadSessions", () => {
   });
 });
 
-describe("touchSession / removeSession", () => {
-  test("touch bumps recency without changing the title", () => {
+describe("removeSession", () => {
+  test("remove ignores unknown ids", () => {
     saveSession(THREAD_A, "First");
-    saveSession(THREAD_B, "Second");
-    touchSession(THREAD_A);
-
-    const sessions = loadSessions();
-    expect(sessions.map((session) => session.thread_id)).toEqual([THREAD_A, THREAD_B]);
-    expect(sessions[0].title).toBe("First");
-  });
-
-  test("touch and remove ignore unknown ids", () => {
-    saveSession(THREAD_A, "First");
-    expect(touchSession(THREAD_B).map((s) => s.thread_id)).toEqual([THREAD_A]);
     expect(removeSession(THREAD_B).map((s) => s.thread_id)).toEqual([THREAD_A]);
   });
 

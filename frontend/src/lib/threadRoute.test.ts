@@ -53,4 +53,12 @@ describe("parseThreadRoute", () => {
     });
     expect(parseThreadRoute("/chat/a/b")).toEqual({ kind: "new" });
   });
+
+  test("treats malformed escapes as invalid instead of throwing", () => {
+    expect(parseThreadRoute("/chat/%")).toEqual({ kind: "invalid", raw: "%" });
+    expect(parseThreadRoute("/chat/%E0%A4%A")).toEqual({
+      kind: "invalid",
+      raw: "%E0%A4%A",
+    });
+  });
 });

@@ -89,7 +89,7 @@ function SidebarContent({
                       className="size-4 shrink-0 opacity-70"
                       aria-hidden="true"
                     />
-                    <span className="min-w-0 flex-1">
+                    <span className="min-w-0 flex-1 pr-8 md:pr-0 md:group-hover:pr-8 md:group-focus-within:pr-8">
                       <span className="block truncate font-normal">{session.title}</span>
                       <span className="block text-[11px] opacity-70">
                         {formatRelativeTime(session.last_visited_at)}
@@ -101,7 +101,7 @@ function SidebarContent({
                     onClick={() => onRemove(session.thread_id)}
                     aria-label={`Remove "${session.title}" from this device`}
                     title="Remove from this device"
-                    className="absolute top-1/2 right-1.5 flex size-7 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground hover:bg-background hover:text-foreground md:hidden md:group-hover:flex md:focus-visible:flex"
+                    className="absolute top-1/2 right-1.5 flex size-7 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground hover:bg-background hover:text-foreground md:hidden md:group-hover:flex md:group-focus-within:flex"
                   >
                     <X className="size-3.5" aria-hidden="true" />
                   </button>

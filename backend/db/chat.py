@@ -15,6 +15,7 @@ from typing import Any
 from psycopg import errors as psycopg_errors
 from psycopg_pool import AsyncConnectionPool
 
+from db.pool import with_db_retry
 from schemas.chat import (
     ChatHistoryMessage,
     ChatThreadHistory,
@@ -127,13 +128,19 @@ async def ensure_chat_schema(pool: AsyncConnectionPool) -> None:
             await conn.execute(statement)
 
 
+@with_db_retry(operation="checkpointer delete thread")
+async def _adelete_thread(checkpointer: Any, thread_id: str) -> None:
+    """Delete one thread's checkpoints, retrying transient connection errors."""
+    await checkpointer.adelete_thread(thread_id)
+
+
 async def delete_thread_checkpoints(checkpointer: Any | None, thread_id: str) -> None:
     """Best-effort removal of one thread's LangGraph checkpoints."""
     delete_thread = getattr(checkpointer, "adelete_thread", None)
     if checkpointer is None or not callable(delete_thread):
         return
     try:
-        await delete_thread(thread_id)
+        await _adelete_thread(checkpointer, thread_id)
     except Exception:  # noqa: BLE001 - checkpoint cleanup must never fail expiry
         logger.warning("Failed to delete checkpoints for thread %s", thread_id)
 

@@ -7,10 +7,12 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from psycopg import OperationalError
 from psycopg import errors as psycopg_errors
 
 from db.chat import (
     SCHEMA_STATEMENTS,
+    ChatCleanupScheduler,
     delete_expired_threads,
     delete_thread_checkpoints,
     derive_thread_title,
@@ -299,6 +301,52 @@ def test_delete_thread_checkpoints_tolerates_missing_and_failing() -> None:
 
     # Best-effort cleanup never raises.
     asyncio.run(delete_thread_checkpoints(FailingCheckpointer(), _thread_id()))
+
+
+def test_delete_thread_checkpoints_retries_transient_errors() -> None:
+    attempts = 0
+
+    class FlakyCheckpointer:
+        async def adelete_thread(self, thread_id: str) -> None:
+            nonlocal attempts
+            _ = thread_id
+            attempts += 1
+            if attempts < 3:
+                raise OperationalError("connection dropped")
+
+    # Two transient blips, then success: all inside the retry budget.
+    asyncio.run(delete_thread_checkpoints(FlakyCheckpointer(), _thread_id()))
+
+    assert attempts == 3
+
+
+def test_cleanup_scheduler_deletes_expired_and_stops_cleanly() -> None:
+    deleted_id = _thread_id()
+    pool = FakePool(FakeCursor(fetchall_results=[[(deleted_id,)]]))
+    checkpointer = FakeCheckpointer()
+
+    async def run() -> None:
+        scheduler = ChatCleanupScheduler(
+            pool,  # type: ignore[arg-type]
+            retention_days=7.0,
+            interval_seconds=3600.0,
+            checkpointer=checkpointer,
+        )
+        scheduler.start()
+        assert scheduler.running is True
+        for _ in range(200):
+            if checkpointer.deleted:
+                break
+            await asyncio.sleep(0.01)
+        await scheduler.stop()
+        assert scheduler.running is False
+
+    asyncio.run(run())
+
+    assert checkpointer.deleted == [deleted_id]
+    sql, params = pool.cursor.executed[0]
+    assert "DELETE FROM chat_threads" in sql
+    assert params == (7.0,)
 
 
 def test_resolve_threads_returns_found_and_skips_expired() -> None:

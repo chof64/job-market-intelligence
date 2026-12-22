@@ -22,7 +22,13 @@ export function parseThreadRoute(pathname: string): ThreadRoute {
   if (!match) {
     return { kind: "new" };
   }
-  const raw = decodeURIComponent(match[1]);
+  let raw: string;
+  try {
+    raw = decodeURIComponent(match[1]);
+  } catch {
+    // Malformed escapes ("/chat/%") are invalid links, not crashes.
+    return { kind: "invalid", raw: match[1] };
+  }
   if (!isUuidV4(raw)) {
     return { kind: "invalid", raw };
   }

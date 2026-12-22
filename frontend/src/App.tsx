@@ -497,6 +497,7 @@ export function App() {
 
               <ChatComposer
                 isSending={isSending}
+                disabled={historyStatus === "loading"}
                 onSend={(message) => {
                   void handleSend(message);
                 }}
