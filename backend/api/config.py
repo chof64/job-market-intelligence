@@ -114,7 +114,7 @@ class Settings(BaseSettings):
     # Threads idle past this window are deleted with their messages and
     # LangGraph checkpoints; any fetch or new turn counts as interaction.
     session_retention_days: float = Field(default=7.0, gt=0)
-    session_cleanup_interval_hours: float = Field(default=1.0, gt=0)
+    session_cleanup_interval_hours: float = Field(default=24.0, gt=0)
 
     @field_validator("database_url", "database_pooled_url")
     @classmethod
