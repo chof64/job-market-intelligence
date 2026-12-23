@@ -6,7 +6,6 @@ guard spend, not to measure exact provider usage.
 
 import logging
 from collections.abc import Sequence
-from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage, SystemMessage
 from langchain_core.messages.utils import count_tokens_approximately
@@ -61,14 +60,12 @@ def log_llm_call(
     *,
     tools: Sequence[BaseTool] | None = None,
     response_text: str | None = None,
-    extra: dict[str, Any] | None = None,
 ) -> None:
     """Log one LLM call's prompt breakdown and output size at debug level."""
     parts = prompt_breakdown(prompt_messages, tools=tools)
     output_tokens = estimate_tokens([AIMessage(content=response_text)]) if response_text else 0
-    detail = " ".join(f"{key}={value}" for key, value in (extra or {}).items())
     logger.debug(
-        "llm_call location=%s system=%d history=%d current=%d tools=%d total=%d output=%d%s",
+        "llm_call location=%s system=%d history=%d current=%d tools=%d total=%d output=%d",
         location,
         parts["system"],
         parts["history"],
@@ -76,5 +73,4 @@ def log_llm_call(
         parts["tools"],
         parts["total"],
         output_tokens,
-        f" {detail}" if detail else "",
     )

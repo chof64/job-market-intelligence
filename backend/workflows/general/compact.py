@@ -162,7 +162,12 @@ def create_compact_node(
                     ttft_timeout_seconds=ttft_timeout_seconds,
                     stream_idle_timeout_seconds=stream_idle_timeout_seconds,
                 )
-                new_summary = fresh[:max_summary_chars]
+                if fresh:
+                    new_summary = fresh[:max_summary_chars]
+                else:
+                    logger.warning(
+                        "Compaction summarizer returned empty text; keeping prior summary"
+                    )
             except Exception:
                 logger.warning(
                     "Compaction summarizer failed; hard-trimming %d messages",
