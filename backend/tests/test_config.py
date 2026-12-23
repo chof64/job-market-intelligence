@@ -12,7 +12,15 @@ from api.main import create_app
 @pytest.fixture(autouse=True)
 def _clean_prefixed_env(monkeypatch: MonkeyPatch) -> None:
     """Strip ambient app env vars so each test starts from defaults."""
-    prefixes = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_", "INGEST_", "ANALYSIS_")
+    prefixes = (
+        "LLM_",
+        "CORS_",
+        "DATABASE_",
+        "TINYFISH_",
+        "INGEST_",
+        "ANALYSIS_",
+        "COMPACTION_",
+    )
     for key in [k for k in os.environ if k.upper().startswith(prefixes)]:
         monkeypatch.delenv(key, raising=False)
 
@@ -312,3 +320,41 @@ def test_analysis_defaults_overrides_bounds_and_typos(monkeypatch: MonkeyPatch) 
     monkeypatch.setenv("ANALYSIS_ENRICH_BATCH_SIZ", "100")
     with pytest.raises(ValidationError, match="did you mean ANALYSIS_ENRICH_BATCH_SIZE"):
         Settings()
+
+
+def test_compaction_defaults_overrides_bounds_and_typos(monkeypatch: MonkeyPatch) -> None:
+    defaults = Settings()
+    assert defaults.compaction_enabled is True
+    assert defaults.compaction_trigger_tokens == 8000
+    assert defaults.compaction_keep_last_turns == 2
+    assert defaults.compaction_summary_max_tokens == 1000
+    assert defaults.compaction_max_messages == 24
+
+    monkeypatch.setenv("COMPACTION_ENABLED", "false")
+    monkeypatch.setenv("COMPACTION_TRIGGER_TOKENS", "4000")
+    monkeypatch.setenv("COMPACTION_KEEP_LAST_TURNS", "1")
+    monkeypatch.setenv("COMPACTION_SUMMARY_MAX_TOKENS", "500")
+    monkeypatch.setenv("COMPACTION_MAX_MESSAGES", "12")
+    custom = Settings()
+    assert custom.compaction_enabled is False
+    assert custom.compaction_trigger_tokens == 4000
+    assert custom.compaction_keep_last_turns == 1
+    assert custom.compaction_summary_max_tokens == 500
+    assert custom.compaction_max_messages == 12
+
+    with pytest.raises(ValidationError):
+        Settings(compaction_trigger_tokens=0)
+    with pytest.raises(ValidationError):
+        Settings(compaction_keep_last_turns=0)
+    with pytest.raises(ValidationError):
+        Settings(compaction_summary_max_tokens=0)
+    with pytest.raises(ValidationError):
+        Settings(compaction_max_messages=0)
+
+    monkeypatch.setenv("COMPACTION_TRIGGER_TOKEN", "4000")
+    with pytest.raises(ValidationError, match="did you mean COMPACTION_TRIGGER_TOKENS"):
+        Settings()
+    monkeypatch.delenv("COMPACTION_TRIGGER_TOKEN")
+
+    monkeypatch.setenv("COMPACTION_FOO", "1")
+    assert Settings().compaction_enabled is False

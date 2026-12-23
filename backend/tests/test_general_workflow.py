@@ -407,10 +407,19 @@ def test_malformed_openui_fence_falls_back_to_markdown_block() -> None:
 
 def test_route_general_step_matches_default_max_tool_steps() -> None:
     from workflows.general.edges import route_general_step
+    from workflows.general.state import DEFAULT_MAX_TOOL_STEPS
 
     ai_with_call = AIMessage(
         content="",
         tool_calls=[{"name": "convert_salary_period", "args": {}, "id": "c1"}],
     )
-    assert route_general_step({"messages": [ai_with_call], "tool_step_count": 5}) == "tools"
-    assert route_general_step({"messages": [ai_with_call], "tool_step_count": 6}) == "finalize"
+    assert (
+        route_general_step({"messages": [ai_with_call], "tool_step_count": DEFAULT_MAX_TOOL_STEPS})
+        == "tools"
+    )
+    assert (
+        route_general_step(
+            {"messages": [ai_with_call], "tool_step_count": DEFAULT_MAX_TOOL_STEPS + 1}
+        )
+        == "finalize"
+    )

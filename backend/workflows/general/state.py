@@ -5,7 +5,7 @@ from typing import Annotated, Any, TypedDict
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 
-DEFAULT_MAX_TOOL_STEPS = 5
+DEFAULT_MAX_TOOL_STEPS = 3
 
 
 class GeneralState(TypedDict, total=False):
@@ -15,6 +15,7 @@ class GeneralState(TypedDict, total=False):
     thread_id: str
     tool_step_count: int
     max_tool_steps: int
+    summary: str
     assistant_reply: str
     blocks: list[dict[str, Any]]
     next_prompts: list[str]
