@@ -29,17 +29,16 @@ job-market-intelligence/
 │   ├── providers/                  # Shared OpenAI-compatible LLM client & env config
 │   ├── workflows/                  # LangGraph workflows grouped by domain
 │   │   ├── router.py               # Entry intent router (extensible for future workflows)
-│   │   ├── market_intelligence/    # state.py, nodes.py, edges.py, graph.py
-│   │   └── open_ended/             # state.py, nodes.py, edges.py, graph.py
+│   │   └── general/                # state.py, nodes.py, edges.py, graph.py, parser.py
 │   ├── tools/                      # Shared LangChain @tool functions (DB query, stats, live fetch)
 │   ├── data/                       # Source parsers/translators, seed scripts (Postgres connector lives in db/)
-│   ├── schemas/                    # Pydantic models (MarketBrief, session/chat, UI payloads)
+│   ├── schemas/                    # Pydantic models (chat/threads, jobs, analysis, rollups)
 │   └── .env.example
 ├── frontend/
 │   ├── src/
 │   │   ├── api/                    # HTTP / SSE client for chat, resume, and session history
-│   │   ├── components/             # Chat thread, HITL prompts, OpenUI renderers, next-prompt chips
-│   │   ├── store/                  # Client state & localStorage session ID persistence
+│   │   ├── components/             # Chat thread, sidebar, OpenUI renderers, next-prompt chips
+│   │   ├── store/                  # Client state & localStorage thread ID persistence
 │   │   └── App.tsx
 │   └── package.json
 ├── AGENTS.md
@@ -62,26 +61,13 @@ To keep stats and queries fast from the first message, job postings are fetched 
 
 ## 4. Workflows (LangGraph)
 
-An **entry router** inspects incoming user messages and dispatches to the appropriate workflow. New custom workflows can be added as peer folders under `backend/workflows/`.
+An **entry router** (`workflows/router.py`) inspects incoming user messages and dispatches to the appropriate workflow. It currently routes everything to the general workflow; new dedicated workflows plug in as peer folders under `backend/workflows/` plus a router branch.
 
-### A. Market Intelligence Workflow (`workflows/market_intelligence/`)
-Structured `StateGraph` with an explicit `TypedDict` state schema and checkpointer:
-1. **Intake & Clarity Gate (Conditional Edge 1):** Parse role, location, and optional constraints (seniority, work mode, currency). If ambiguous (e.g., `"Engineer, Texas"`), pause via `interrupt(...)` with **1–3 targeted questions** and resume on the same `thread_id` via `Command(resume=...)`. If clear, skip the pause.
-2. **Search Plan, Tool Retrieval & Retry Gate (Conditional Edge 2):** Use a model-bound LangChain `@tool` (`.bind_tools(...)`) to query/fetch postings and deduplicate them. If postings are too sparse, broaden criteria and retry **at most 2 times**; otherwise proceed and note thin data in the brief.
-3. **Batched Analysis (`>200` Postings):** Split postings into batches when exceeding 200 and merge results across three dimensions:
-   - **Demand & volume:** Count, recency, and top hiring employers.
-   - **Compensation:** Normalized median, middle 50% (IQR), and pay-disclosure share in a single currency and pay period.
-   - **Skills:** Counted once per posting with spelling/alias variants merged (e.g., `"Postgres"` / `"PostgreSQL"`).
-4. **Structured Output:** Generate a validated Pydantic `MarketBrief` (`.with_structured_output(...)`) serialized to **JSON** and **Markdown** containing:
-   - **Summary** (2–3 sentences)
-   - **Insights** (each with `High` / `Medium` / `Low` confidence tag and posting count)
-   - **Recommendations** (suggested job title, target salary band, top JD skills)
-   - **Hiring outlook** (`Favourable`, `Competitive`, or `Hard to fill` + one-line reason)
-   - **Run notes** (Q&A, postings analyzed, assumptions/edge cases)
-5. **Edge-Case Resilience:** Gracefully handle `>200` postings, sparse results, vague inputs/answers, missing or mixed-period/currency salaries, and API rate limits, timeouts, or errors.
-
-### B. Open-Ended Workflow (`workflows/open_ended/`)
-Fallback LangGraph workflow for messages that do not map to the Market Intelligence workflow (e.g., quick questions, total jobs indexed, database stats, or follow-ups on an existing brief). Equipped with shared `@tool`s (DB stats, posting search, etc.) and returns concise, OpenUI-renderable answers plus **next-prompt suggestions**.
+### General Workflow (`workflows/general/`)
+ReAct-style `StateGraph` with an explicit `TypedDict` state schema and checkpointer:
+1. **Agent (`agent` node):** Streams the model with bound `@tool`s (`.bind_tools(...)`), capped at `max_tool_steps` (default 5) tool rounds per turn; past the cap it answers from gathered context only.
+2. **Tools (`tools` node):** Executes Postgres market tools (overview, snapshot, skill insights, job search), deterministic salary conversion, and TinyFish web search/fetch when configured.
+3. **Finalize (`finalize` node):** Parses the reply into ordered Markdown/OpenUI blocks plus 2–3 **next-prompt suggestions**; completed turns persist to Postgres threads with 7-day retention.
 
 ---
 

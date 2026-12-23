@@ -225,6 +225,10 @@ def _parse_cached_attributions(raw: Any) -> list[dict[str, str]]:
 
 MAX_TOOL_DB_CONCURRENCY = 2
 
+# Upper bound on counted matches per job search. Broader result sets report
+# this cap with total_matches_capped=True instead of forcing full counting.
+TOTAL_MATCHES_CAP = 1000
+
 
 async def _gather_bounded(
     *awaitables: Awaitable[Any],
@@ -1110,32 +1114,39 @@ def build_market_tools(
             else "posted_at DESC NULLS LAST, first_seen_at DESC"
         )
 
+        # The inner cap bounds count/sort work on broad filters: the window
+        # count scans at most TOTAL_MATCHES_CAP + 1 rows per search.
         sql = f"""
-        SELECT
-            title,
-            company_name,
-            location,
-            city,
-            country_code,
-            work_mode,
-            seniority,
-            role_family,
-            skills,
-            salary_min,
-            salary_max,
-            salary_currency,
-            salary_period,
-            salary_source,
-            salary_annual_usd_min,
-            salary_annual_usd_max,
-            posted_at,
-            url,
-            source,
-            source_refs,
-            COUNT(*) OVER()::INTEGER AS total_matches,
-            min_years_experience
-        FROM job_postings
-        WHERE {where_sql}
+        SELECT * FROM (
+            SELECT
+                title,
+                company_name,
+                location,
+                city,
+                country_code,
+                work_mode,
+                seniority,
+                role_family,
+                skills,
+                salary_min,
+                salary_max,
+                salary_currency,
+                salary_period,
+                salary_source,
+                salary_annual_usd_min,
+                salary_annual_usd_max,
+                posted_at,
+                url,
+                source,
+                source_refs,
+                COUNT(*) OVER()::INTEGER AS total_matches,
+                min_years_experience,
+                first_seen_at
+            FROM job_postings
+            WHERE {where_sql}
+            ORDER BY {order_sql}
+            LIMIT {TOTAL_MATCHES_CAP + 1}
+        ) AS capped
         ORDER BY {order_sql}
         LIMIT %s
         """
@@ -1146,7 +1157,9 @@ def build_market_tools(
             logger.exception("search_indexed_jobs failed")
             return {"ok": False, "error": "Failed to search indexed job postings."}
 
-        total_matches = int(rows[0][20]) if rows else 0
+        raw_total = int(rows[0][20]) if rows else 0
+        matches_capped = raw_total > TOTAL_MATCHES_CAP
+        total_matches = TOTAL_MATCHES_CAP if matches_capped else raw_total
         jobs: list[dict[str, Any]] = []
         raw_refs: list[Any] = []
         for row in rows:
@@ -1181,6 +1194,7 @@ def build_market_tools(
         return {
             "ok": True,
             "total_matches": total_matches,
+            "total_matches_capped": matches_capped,
             "returned_count": len(jobs),
             "filters": {
                 "query": query,

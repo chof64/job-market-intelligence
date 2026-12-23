@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from langgraph.checkpoint.memory import InMemorySaver
 
 from api.config import Settings
+from api.ratelimit import ChatRateLimitMiddleware
 from api.routes import router as api_router
 from data.enrich import build_analysis_scheduler
 from data.ingest import build_ingestion_scheduler
@@ -82,6 +83,11 @@ def create_app() -> FastAPI:
             allow_methods=["*"],
             allow_headers=["*"],
         )
+    app.add_middleware(
+        ChatRateLimitMiddleware,
+        per_minute=settings.chat_rate_limit_per_minute,
+        trust_proxy_headers=settings.trust_proxy_headers,
+    )
 
     app.include_router(api_router)
 

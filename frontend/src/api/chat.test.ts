@@ -5,6 +5,7 @@ process.env.VITE_API_BASE_URL = "https://api.example.test";
 const {
   CHAT_IDLE_TIMEOUT_MS,
   GENERIC_CHAT_ERROR,
+  RATE_LIMITED_ERROR,
   fetchThreadHistory,
   resolveThreads,
   sendChatMessage,
@@ -124,6 +125,13 @@ describe("sendChatMessage", () => {
     expect((error as Error).message).toBe(
       "The request took too long to complete. Please try again or simplify your question.",
     );
+  });
+
+  test("maps 429 responses to the rate-limit message", async () => {
+    mockFetch(new Response(JSON.stringify({ detail: "slow down" }), { status: 429 }));
+
+    const error = await sendChatMessage({ message: "Hi" }).catch((err: unknown) => err);
+    expect((error as Error).message).toBe(RATE_LIMITED_ERROR);
   });
 
   test("echoes validation detail on 422 responses", async () => {

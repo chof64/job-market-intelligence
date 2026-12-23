@@ -4,7 +4,7 @@ import asyncio
 import logging
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import httpx2
@@ -14,6 +14,7 @@ from api.config import (
     DEFAULT_TINYFISH_SEARCH_BASE_URL,
     Settings,
 )
+from db.budgets import SlidingWindowBudget
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,13 @@ class RateLimiter:
 search_rate_limiter = RateLimiter(limit=30)
 fetch_rate_limiter = RateLimiter(limit=150)
 
+# Centralized per-minute budgets shared by all server workers through Postgres
+# (see db/budgets.py). Used whenever a client is built with a pool; otherwise
+# the process-wide limiters above apply.
+TINYSEARCH_RESOURCE = "tinysearch"
+TINYFETCH_RESOURCE = "tinyfetch"
+TINYFISH_BUDGET_TABLE = "tinyfish_rate_hits"
+
 
 def _parse_error_body(response: httpx2.Response) -> tuple[str | None, str, str | None]:
     """Return (code, message, reason) from a TinyFish error body, defensively."""
@@ -110,24 +118,105 @@ class TinyFishClient:
     fetch_base_url: str = DEFAULT_TINYFISH_FETCH_BASE_URL
     timeout_seconds: float = 150.0
     max_retries: int = MAX_RETRIES
-    # Optional injected client for tests (uses MockTransport). When None, a
-    # short-lived client is created per request.
+    # Optional injected client for tests (uses MockTransport). When None, one
+    # shared client is created lazily and reused across requests.
     http_client: httpx2.AsyncClient | None = None
     # Budget guards; default to the process-wide shared limiters.
     search_limiter: RateLimiter | None = None
     fetch_limiter: RateLimiter | None = None
+    # Postgres pool enabling centralized cross-worker budgets. When set (with
+    # per-minute limits), budget checks count in the database instead of memory.
+    pool: Any | None = None
+    search_per_minute: int | None = None
+    fetch_urls_per_minute: int | None = None
+    _shared_http_client: httpx2.AsyncClient | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.search_limiter is None:
             self.search_limiter = search_rate_limiter
         if self.fetch_limiter is None:
             self.fetch_limiter = fetch_rate_limiter
+        self._db_search_limiter = (
+            SlidingWindowBudget(
+                self.pool,
+                table=TINYFISH_BUDGET_TABLE,
+                key=TINYSEARCH_RESOURCE,
+                limit=self.search_per_minute,
+            )
+            if self.pool is not None and self.search_per_minute is not None
+            else None
+        )
+        self._db_fetch_limiter = (
+            SlidingWindowBudget(
+                self.pool,
+                table=TINYFISH_BUDGET_TABLE,
+                key=TINYFETCH_RESOURCE,
+                limit=self.fetch_urls_per_minute,
+            )
+            if self.pool is not None and self.fetch_urls_per_minute is not None
+            else None
+        )
 
-    def _client(self) -> tuple[httpx2.AsyncClient, bool]:
-        """Return the HTTP client to use plus whether the caller owns it."""
+    def _http(self) -> httpx2.AsyncClient:
+        """Return the injected test client or the shared process HTTP client."""
         if self.http_client is not None:
-            return self.http_client, False
-        return httpx2.AsyncClient(timeout=self.timeout_seconds), True
+            return self.http_client
+        if self._shared_http_client is None:
+            self._shared_http_client = httpx2.AsyncClient(timeout=self.timeout_seconds)
+        return self._shared_http_client
+
+    async def aclose(self) -> None:
+        """Close the shared HTTP client, if one was created."""
+        if self._shared_http_client is not None:
+            client = self._shared_http_client
+            self._shared_http_client = None
+            await client.aclose()
+
+    async def _acquire_search_budget(self) -> None:
+        """Consume one centralized (or process-local) search unit, else raise."""
+        if self._db_search_limiter is not None:
+            try:
+                wait = await self._db_search_limiter.acquire()
+            except Exception as exc:
+                raise TinyFishError("Web search budget check failed; please try again.") from exc
+            if wait is not None:
+                raise TinyFishError(
+                    f"Web search budget exhausted ({self._db_search_limiter.limit} searches/min). "
+                    "Answer with information gathered so far instead of searching again."
+                )
+            return
+        limiter = self.search_limiter or search_rate_limiter
+        if limiter.acquire() is not None:
+            raise TinyFishError(
+                f"Web search budget exhausted ({limiter.limit} searches/min). "
+                "Answer with information gathered so far instead of searching again."
+            )
+
+    async def _acquire_fetch_budget(self, url_count: int) -> None:
+        """Consume centralized (or process-local) fetch units, else raise."""
+        if self._db_fetch_limiter is not None:
+            try:
+                wait = await self._db_fetch_limiter.acquire(url_count)
+            except Exception as exc:
+                raise TinyFishError("Page-fetch budget check failed; please try again.") from exc
+            if wait is not None:
+                try:
+                    left = await self._db_fetch_limiter.remaining()
+                except Exception:  # noqa: BLE001 - remaining is best-effort error detail
+                    left = 0
+                raise TinyFishError(
+                    f"Page-fetch budget exhausted ({self._db_fetch_limiter.limit} URLs/min, "
+                    f"{left} left). Fetch fewer URLs or answer with "
+                    "information gathered so far."
+                )
+            return
+        limiter = self.fetch_limiter or fetch_rate_limiter
+        if limiter.acquire(url_count) is not None:
+            raise TinyFishError(
+                f"Page-fetch budget exhausted ({limiter.limit} URLs/min, "
+                f"{limiter.remaining} left). Fetch fewer URLs or answer with "
+                "information gathered so far."
+            )
 
     async def _request(
         self,
@@ -165,7 +254,7 @@ class TinyFishClient:
         payload: dict[str, Any] | None,
     ) -> dict[str, Any]:
         """Send one HTTP request, translating transport/HTTP failures to errors."""
-        client, owns_client = self._client()
+        client = self._http()
         try:
             response = await client.request(
                 method,
@@ -186,9 +275,6 @@ class TinyFishClient:
             raise TinyFishError(f"TinyFish request failed: {exc}") from exc
         except httpx2.RequestError as exc:
             raise _RetryableError(f"TinyFish request failed: {exc}") from exc
-        finally:
-            if owns_client:
-                await client.aclose()
 
         if response.status_code == 200:
             try:
@@ -265,12 +351,7 @@ class TinyFishClient:
             raise TinyFishError("recency_minutes cannot be combined with after_date/before_date.")
         if page < 0 or page > 10:
             raise TinyFishError("Search page must be between 0 and 10.")
-        limiter = self.search_limiter or search_rate_limiter
-        if limiter.acquire() is not None:
-            raise TinyFishError(
-                f"Web search budget exhausted ({limiter.limit} searches/min). "
-                "Answer with information gathered so far instead of searching again."
-            )
+        await self._acquire_search_budget()
 
         params: dict[str, Any] = {"query": cleaned, "domain_type": domain_type, "page": page}
         optional = {
@@ -307,13 +388,7 @@ class TinyFishClient:
             raise TinyFishError("At least one URL is required.")
         if len(cleaned_urls) > 10:
             raise TinyFishError("At most 10 URLs can be fetched per request.")
-        limiter = self.fetch_limiter or fetch_rate_limiter
-        if limiter.acquire(len(cleaned_urls)) is not None:
-            raise TinyFishError(
-                f"Page-fetch budget exhausted ({limiter.limit} URLs/min, "
-                f"{limiter.remaining} left). Fetch fewer URLs or answer with "
-                "information gathered so far."
-            )
+        await self._acquire_fetch_budget(len(cleaned_urls))
 
         payload: dict[str, Any] = {"urls": cleaned_urls, "format": format, "links": links}
         if purpose:
@@ -327,8 +402,12 @@ class TinyFishClient:
         return data
 
 
-def build_tinyfish_client(settings: Settings) -> TinyFishClient:
-    """Create a TinyFishClient from application settings."""
+def build_tinyfish_client(settings: Settings, pool: Any | None = None) -> TinyFishClient:
+    """Create a TinyFishClient from application settings.
+
+    Passing a pool switches budget checks to the centralized Postgres
+    counters shared by all workers; otherwise process-local limits apply.
+    """
     search_rate_limiter.limit = settings.tinyfish_search_per_minute
     fetch_rate_limiter.limit = settings.tinyfish_fetch_urls_per_minute
     return TinyFishClient(
@@ -336,4 +415,9 @@ def build_tinyfish_client(settings: Settings) -> TinyFishClient:
         search_base_url=settings.resolved_tinyfish_search_base_url,
         fetch_base_url=settings.resolved_tinyfish_fetch_base_url,
         timeout_seconds=settings.tinyfish_timeout_seconds,
+        pool=pool,
+        search_per_minute=settings.tinyfish_search_per_minute if pool is not None else None,
+        fetch_urls_per_minute=(
+            settings.tinyfish_fetch_urls_per_minute if pool is not None else None
+        ),
     )

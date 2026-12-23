@@ -131,6 +131,10 @@ def test_normalize_seniority_labels_and_title_fallback() -> None:
     assert normalize_seniority([], title="Kitchen Staff") == "unknown"
     assert normalize_seniority([], title="Warehouse Staff") == "unknown"
     assert normalize_seniority([], title="Junior Data Analyst") == "entry"
+    assert normalize_seniority([], title="Mid-Level Backend Engineer") == "mid"
+    assert normalize_seniority([], title="Mid Software Engineer") == "mid"
+    assert normalize_seniority([], title="Intermediate Data Analyst") == "mid"
+    assert normalize_seniority([], title="Mid-Senior Engineer") == "senior"
     assert normalize_seniority([], title="Backend Engineer") == "unknown"
 
 

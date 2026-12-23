@@ -576,6 +576,50 @@ def test_search_indexed_jobs_canonicalizes_skills_and_handles_db_errors() -> Non
     assert "Failed to search" in err["error"]
 
 
+def test_search_indexed_jobs_caps_total_matches() -> None:
+    ts = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+    base_row = (
+        "Engineer",
+        "Acme",
+        "London, UK",
+        "London",
+        "GB",
+        "remote",
+        "mid",
+        "backend_engineering",
+        ["Python"],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        ts,
+        "https://www.arbeitnow.co.uk/jobs/acme/1",
+        "arbeitnow",
+        {},
+    )
+    capped_pool = FakePool(fetchall_results=[[(*base_row, 1001, None)]])
+    capped = asyncio.run(
+        _tool_map(capped_pool)["search_indexed_jobs"].ainvoke({"query": "engineer"})
+    )
+
+    assert capped["ok"] is True
+    assert capped["total_matches"] == 1000
+    assert capped["total_matches_capped"] is True
+    executed_sql = capped_pool.cursor.executed[-1][0]
+    assert "LIMIT 1001" in executed_sql
+    assert ") AS capped" in executed_sql
+
+    uncapped_pool = FakePool(fetchall_results=[[(*base_row, 14, None)]])
+    uncapped = asyncio.run(
+        _tool_map(uncapped_pool)["search_indexed_jobs"].ainvoke({"query": "engineer"})
+    )
+    assert uncapped["total_matches"] == 14
+    assert uncapped["total_matches_capped"] is False
+
+
 def test_chat_route_binds_market_tools_when_db_pool_is_attached(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
     monkeypatch.delenv("TINYFISH_API_KEY", raising=False)

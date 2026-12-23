@@ -16,9 +16,12 @@ from api.routes.chat import (
     PUBLIC_UPSTREAM_ERROR,
     chat_turn,
 )
+from db.chat import RESERVE_THREAD_SQL
+from db.lifespan import Database
 from providers.llm import get_chat_model
 from schemas.chat import ChatRequest
 from tests.conftest import ChunkedFakeChatModel, FakeChatModel
+from tests.test_db_chat import FakePool
 from workflows.router import run_chat_stream, run_chat_turn
 
 
@@ -248,6 +251,52 @@ def test_chat_cancels_turn_when_client_disconnects(monkeypatch: MonkeyPatch) -> 
 
     assert exc_info.value.status_code == 499
     assert slow.cancelled
+
+
+def test_chat_reserves_thread_even_when_turn_fails(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "[REDACTED]")
+    app = create_app()
+    pool = FakePool()
+    app.state.db = Database(pool=pool, checkpointer=app.state.checkpointer)  # type: ignore[arg-type]
+
+    def failing_responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
+        raise RuntimeError("provider exploded")
+
+    app.state.llm_factory = lambda _settings: FakeChatModel(responder=failing_responder)
+    client = TestClient(app)
+
+    response = client.post("/chat", json={"message": "Hello"})
+    assert response.status_code == 502
+
+    # The failed turn wrote checkpoints, so its thread row must exist for the
+    # retention sweep even though no turn was ever persisted. The reserve runs
+    # after the rate-budget check, so it is the last statement executed.
+    sql, params = pool.cursor.executed[-1]
+    assert sql == RESERVE_THREAD_SQL
+    assert params is not None and params[1] == "Hello"
+
+
+def test_chat_reserve_uses_response_thread_id(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "[REDACTED]")
+    app = create_app()
+    pool = FakePool()
+    app.state.db = Database(pool=pool, checkpointer=app.state.checkpointer)  # type: ignore[arg-type]
+
+    def responder(messages: list[BaseMessage], tools_bound: bool) -> AIMessage:
+        _ = (messages, tools_bound)
+        return AIMessage(content="Hello there")
+
+    app.state.llm_factory = lambda _settings: FakeChatModel(responder=responder)
+    client = TestClient(app)
+
+    response = client.post("/chat", json={"message": "Hello"})
+    assert response.status_code == 200
+    body = response.json()
+
+    reserve = [(sql, params) for sql, params in pool.cursor.executed if sql == RESERVE_THREAD_SQL]
+    assert len(reserve) == 1
+    assert reserve[0][1] is not None and reserve[0][1][0] == body["thread_id"]
 
 
 def test_chat_maps_upstream_error_to_502_without_leaking_key(monkeypatch: MonkeyPatch) -> None:
