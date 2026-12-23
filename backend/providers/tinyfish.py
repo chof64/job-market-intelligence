@@ -14,6 +14,7 @@ from api.config import (
     DEFAULT_TINYFISH_SEARCH_BASE_URL,
     Settings,
 )
+from db.budgets import SlidingWindowBudget
 
 logger = logging.getLogger(__name__)
 
@@ -78,96 +79,12 @@ class RateLimiter:
 search_rate_limiter = RateLimiter(limit=30)
 fetch_rate_limiter = RateLimiter(limit=150)
 
-# Centralized per-minute budgets shared by all server workers through Postgres.
-# Each acquire prunes expired hits, so the table stays tiny (bounded by the
-# limits). Used whenever a client is built with a pool; otherwise the
-# process-wide limiters above apply.
+# Centralized per-minute budgets shared by all server workers through Postgres
+# (see db/budgets.py). Used whenever a client is built with a pool; otherwise
+# the process-wide limiters above apply.
 TINYSEARCH_RESOURCE = "tinysearch"
 TINYFETCH_RESOURCE = "tinyfetch"
-
-TINYFISH_SCHEMA_STATEMENTS: tuple[str, ...] = (
-    """
-    CREATE TABLE IF NOT EXISTS tinyfish_rate_hits (
-        resource TEXT NOT NULL,
-        hit_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-    """,
-    """
-    CREATE INDEX IF NOT EXISTS idx_tinyfish_rate_hits_resource_time
-        ON tinyfish_rate_hits (resource, hit_at)
-    """,
-)
-
-
-async def ensure_tinyfish_schema(pool: Any) -> None:
-    """Create the centralized rate-budget table and index if absent."""
-    async with pool.connection() as conn, conn.transaction():
-        for statement in TINYFISH_SCHEMA_STATEMENTS:
-            await conn.execute(statement)
-
-
-class DbRateLimiter:
-    """Sliding-window limiter counting hits in Postgres across all workers.
-
-    Acquires serialize on a transaction-scoped advisory lock per resource, so
-    concurrent workers cannot both slip under the limit together. The lock is
-    transaction-scoped and therefore safe on transaction-mode poolers.
-    """
-
-    def __init__(self, pool: Any, resource: str, limit: int, window_seconds: float = 60.0) -> None:
-        self._pool = pool
-        self._resource = resource
-        self._limit = limit
-        self._window_seconds = window_seconds
-
-    @property
-    def limit(self) -> int:
-        """Return the max hits allowed per window."""
-        return self._limit
-
-    async def acquire(self, n: int = 1) -> float | None:
-        """Take n budget units; return None, else seconds until budget frees up."""
-        async with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            await cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (self._resource,))
-            await cur.execute(
-                "DELETE FROM tinyfish_rate_hits "
-                "WHERE resource = %s AND hit_at <= NOW() - (%s * INTERVAL '1 second')",
-                (self._resource, self._window_seconds),
-            )
-            await cur.execute(
-                "SELECT COUNT(*) FROM tinyfish_rate_hits WHERE resource = %s",
-                (self._resource,),
-            )
-            row = await cur.fetchone()
-            used = int(row[0]) if row else 0
-            if used + n <= self._limit:
-                await cur.execute(
-                    "INSERT INTO tinyfish_rate_hits (resource) "
-                    "SELECT %s FROM generate_series(1, %s)",
-                    (self._resource, n),
-                )
-                return None
-            await cur.execute(
-                "SELECT EXTRACT(EPOCH FROM ("
-                "MIN(hit_at) + (%s * INTERVAL '1 second') - NOW())) "
-                "FROM tinyfish_rate_hits WHERE resource = %s",
-                (self._window_seconds, self._resource),
-            )
-            wait_row = await cur.fetchone()
-            wait = float(wait_row[0]) if wait_row and wait_row[0] is not None else 0.0
-            return max(0.0, wait)
-
-    async def remaining(self) -> int:
-        """Return unused budget units in the current window."""
-        async with self._pool.connection() as conn, conn.cursor() as cur:
-            await cur.execute(
-                "SELECT COUNT(*) FROM tinyfish_rate_hits "
-                "WHERE resource = %s AND hit_at > NOW() - (%s * INTERVAL '1 second')",
-                (self._resource, self._window_seconds),
-            )
-            row = await cur.fetchone()
-            used = int(row[0]) if row else 0
-            return max(0, self._limit - used)
+TINYFISH_BUDGET_TABLE = "tinyfish_rate_hits"
 
 
 def _parse_error_body(response: httpx2.Response) -> tuple[str | None, str, str | None]:
@@ -220,12 +137,22 @@ class TinyFishClient:
         if self.fetch_limiter is None:
             self.fetch_limiter = fetch_rate_limiter
         self._db_search_limiter = (
-            DbRateLimiter(self.pool, TINYSEARCH_RESOURCE, self.search_per_minute)
+            SlidingWindowBudget(
+                self.pool,
+                table=TINYFISH_BUDGET_TABLE,
+                key=TINYSEARCH_RESOURCE,
+                limit=self.search_per_minute,
+            )
             if self.pool is not None and self.search_per_minute is not None
             else None
         )
         self._db_fetch_limiter = (
-            DbRateLimiter(self.pool, TINYFETCH_RESOURCE, self.fetch_urls_per_minute)
+            SlidingWindowBudget(
+                self.pool,
+                table=TINYFISH_BUDGET_TABLE,
+                key=TINYFETCH_RESOURCE,
+                limit=self.fetch_urls_per_minute,
+            )
             if self.pool is not None and self.fetch_urls_per_minute is not None
             else None
         )

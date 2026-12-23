@@ -3,25 +3,26 @@
 import asyncio
 import os
 import time
-from contextlib import asynccontextmanager
-from typing import Any
 
 import httpx2
 import pytest
 from pytest import MonkeyPatch
 
 from api.config import Settings
-from providers.tinyfish import (
+from db.budgets import (
     TINYFISH_SCHEMA_STATEMENTS,
-    DbRateLimiter,
+    SlidingWindowBudget,
+    ensure_tinyfish_schema,
+)
+from providers.tinyfish import (
     RateLimiter,
     TinyFishClient,
     TinyFishError,
     build_tinyfish_client,
-    ensure_tinyfish_schema,
     fetch_rate_limiter,
     search_rate_limiter,
 )
+from tests.test_db_chat import FakeCursor, FakePool
 
 SEARCH_BODY = {
     "query": "backend engineer Berlin",
@@ -69,52 +70,6 @@ def _reset_shared_budgets() -> None:
     fetch_rate_limiter.reset()
     search_rate_limiter.limit = 30
     fetch_rate_limiter.limit = 150
-
-
-class FakeCursor:
-    """Minimal async cursor recording statements with scripted reads."""
-
-    def __init__(self, fetchone_results: list[Any] | None = None) -> None:
-        self.executed: list[tuple[str, Any]] = []
-        self._fetchone_results = list(fetchone_results or [])
-
-    async def execute(self, sql: str, params: Any = None) -> None:
-        self.executed.append((sql, params))
-
-    async def fetchone(self) -> Any:
-        if self._fetchone_results:
-            return self._fetchone_results.pop(0)
-        return None
-
-
-class FakeConnection:
-    """Minimal async connection exposing transaction() and cursor()."""
-
-    def __init__(self, cursor: FakeCursor) -> None:
-        self.cursor_obj = cursor
-
-    async def execute(self, sql: str, params: Any = None) -> None:
-        await self.cursor_obj.execute(sql, params)
-
-    @asynccontextmanager
-    async def transaction(self):  # type: ignore[no-untyped-def]
-        yield
-
-    @asynccontextmanager
-    async def cursor(self):  # type: ignore[no-untyped-def]
-        yield self.cursor_obj
-
-
-class FakePool:
-    """Minimal async pool yielding a FakeConnection."""
-
-    def __init__(self, fetchone_results: list[Any] | None = None) -> None:
-        self.cursor = FakeCursor(fetchone_results=fetchone_results)
-        self.conn = FakeConnection(self.cursor)
-
-    @asynccontextmanager
-    async def connection(self):  # type: ignore[no-untyped-def]
-        yield self.conn
 
 
 def test_search_sends_get_with_key_header_and_params() -> None:
@@ -439,8 +394,14 @@ def test_ensure_tinyfish_schema_runs_budget_ddl() -> None:
 
 
 def test_db_limiter_acquires_under_budget_and_prunes_first() -> None:
-    pool = FakePool(fetchone_results=[(29,)])
-    limiter = DbRateLimiter(pool, "tinysearch", 30)  # type: ignore[arg-type]
+    pool = FakePool(FakeCursor(fetchone_results=[(29,)]))
+    limiter = SlidingWindowBudget(
+        pool,  # type: ignore[arg-type]
+        table="tinyfish_rate_hits",
+        key="tinysearch",
+        limit=30,
+        global_prune_probability=0.0,
+    )
 
     assert asyncio.run(limiter.acquire()) is None
 
@@ -452,8 +413,14 @@ def test_db_limiter_acquires_under_budget_and_prunes_first() -> None:
 
 
 def test_db_limiter_returns_wait_without_inserting_when_exhausted() -> None:
-    pool = FakePool(fetchone_results=[(30,), (12.5,)])
-    limiter = DbRateLimiter(pool, "tinysearch", 30)  # type: ignore[arg-type]
+    pool = FakePool(FakeCursor(fetchone_results=[(30,), (12.5,)]))
+    limiter = SlidingWindowBudget(
+        pool,  # type: ignore[arg-type]
+        table="tinyfish_rate_hits",
+        key="tinysearch",
+        limit=30,
+        global_prune_probability=0.0,
+    )
 
     assert asyncio.run(limiter.acquire()) == 12.5
 
@@ -463,8 +430,14 @@ def test_db_limiter_returns_wait_without_inserting_when_exhausted() -> None:
 
 
 def test_db_limiter_remaining_counts_current_window() -> None:
-    pool = FakePool(fetchone_results=[(27,)])
-    limiter = DbRateLimiter(pool, "tinyfetch", 150)  # type: ignore[arg-type]
+    pool = FakePool(FakeCursor(fetchone_results=[(27,)]))
+    limiter = SlidingWindowBudget(
+        pool,  # type: ignore[arg-type]
+        table="tinyfish_rate_hits",
+        key="tinyfetch",
+        limit=150,
+        global_prune_probability=0.0,
+    )
 
     assert asyncio.run(limiter.remaining()) == 123
 
@@ -477,7 +450,7 @@ def test_client_with_pool_uses_centralized_search_budget() -> None:
         return httpx2.Response(200, json=SEARCH_BODY)
 
     transport = httpx2.MockTransport(handler)
-    pool = FakePool(fetchone_results=[(0,)])
+    pool = FakePool(FakeCursor(fetchone_results=[(0,)]))
     client = TinyFishClient(
         api_key="[REDACTED]",
         http_client=httpx2.AsyncClient(transport=transport),
@@ -503,7 +476,7 @@ def test_client_with_pool_fails_fast_on_exhausted_budget_without_http_call() -> 
         return httpx2.Response(200, json=SEARCH_BODY)
 
     transport = httpx2.MockTransport(handler)
-    pool = FakePool(fetchone_results=[(30,), (5.0,)])
+    pool = FakePool(FakeCursor(fetchone_results=[(30,), (5.0,)]))
     client = TinyFishClient(
         api_key="[REDACTED]",
         http_client=httpx2.AsyncClient(transport=transport),

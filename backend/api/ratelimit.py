@@ -13,6 +13,8 @@ from typing import Any
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from db.budgets import SlidingWindowBudget
+
 logger = logging.getLogger(__name__)
 
 PUBLIC_RATE_LIMITED = "Too many chat requests. Please wait a moment and try again."
@@ -21,25 +23,11 @@ PUBLIC_RATE_LIMITED = "Too many chat requests. Please wait a moment and try agai
 # and uptime probes never trip over chat abuse protection.
 LIMITED_PATH_PREFIX = "/chat"
 
-CHAT_RATE_SCHEMA_STATEMENTS: tuple[str, ...] = (
-    """
-    CREATE TABLE IF NOT EXISTS chat_rate_hits (
-        client_ip TEXT NOT NULL,
-        hit_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-    """,
-    """
-    CREATE INDEX IF NOT EXISTS idx_chat_rate_hits_ip_time
-        ON chat_rate_hits (client_ip, hit_at)
-    """,
-)
+CHAT_RATE_BUDGET_TABLE = "chat_rate_hits"
 
-
-async def ensure_chat_rate_schema(pool: Any) -> None:
-    """Create the global rate-budget table and index if absent."""
-    async with pool.connection() as conn, conn.transaction():
-        for statement in CHAT_RATE_SCHEMA_STATEMENTS:
-            await conn.execute(statement)
+# Minimum seconds between fallback warnings so a database outage logs once a
+# minute instead of once per request.
+FALLBACK_WARN_INTERVAL_SECONDS = 60.0
 
 
 class SlidingWindowLimiter:
@@ -76,51 +64,6 @@ class SlidingWindowLimiter:
         return None
 
 
-class DbSlidingWindowLimiter:
-    """Sliding-window limiter counting hits in Postgres across all workers.
-
-    Acquires serialize on a transaction-scoped advisory lock per key, so
-    concurrent workers cannot both slip under the limit together. The lock is
-    transaction-scoped and therefore safe on transaction-mode poolers.
-    """
-
-    def __init__(self, pool: Any, per_minute: int, window_seconds: float = 60.0) -> None:
-        self._pool = pool
-        self._per_minute = per_minute
-        self._window_seconds = window_seconds
-
-    async def check(self, key: str) -> float | None:
-        """Record one hit; return None, else seconds until budget frees up."""
-        async with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            await cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
-            await cur.execute(
-                "DELETE FROM chat_rate_hits "
-                "WHERE client_ip = %s AND hit_at <= NOW() - (%s * INTERVAL '1 second')",
-                (key, self._window_seconds),
-            )
-            await cur.execute(
-                "SELECT COUNT(*) FROM chat_rate_hits WHERE client_ip = %s",
-                (key,),
-            )
-            row = await cur.fetchone()
-            used = int(row[0]) if row else 0
-            if used + 1 <= self._per_minute:
-                await cur.execute(
-                    "INSERT INTO chat_rate_hits (client_ip) VALUES (%s)",
-                    (key,),
-                )
-                return None
-            await cur.execute(
-                "SELECT EXTRACT(EPOCH FROM ("
-                "MIN(hit_at) + (%s * INTERVAL '1 second') - NOW())) "
-                "FROM chat_rate_hits WHERE client_ip = %s",
-                (self._window_seconds, key),
-            )
-            wait_row = await cur.fetchone()
-            wait = float(wait_row[0]) if wait_row and wait_row[0] is not None else 0.0
-            return max(0.0, wait)
-
-
 def _request_pool(scope: Scope) -> Any | None:
     """Return the Postgres pool from app state, or None when unavailable."""
     app = scope.get("app")
@@ -147,7 +90,8 @@ class ChatRateLimitMiddleware:
 
     Only inspects the scope and passes conforming requests through untouched,
     so SSE streams flow exactly as before. Counts against the shared Postgres
-    budget whenever a database is configured; otherwise (or when the budget
+    budget whenever a database is configured, mirroring allowed hits locally
+    so the fallback continues the same budget; otherwise (or when the budget
     check itself fails) falls back to a per-process limiter so a database
     blip never takes chat down with it.
     """
@@ -163,6 +107,7 @@ class ChatRateLimitMiddleware:
         self._per_minute = per_minute
         self._fallback = SlidingWindowLimiter(per_minute)
         self._trust_proxy_headers = trust_proxy_headers
+        self._last_fallback_warn = 0.0
 
     async def _check_budget(self, scope: Scope) -> float | None:
         """Return None when the request fits the budget, else retry-after seconds."""
@@ -170,13 +115,32 @@ class ChatRateLimitMiddleware:
         pool = _request_pool(scope)
         if pool is not None:
             try:
-                return await DbSlidingWindowLimiter(pool, self._per_minute).check(key)
-            except Exception:
-                logger.warning(
-                    "Chat budget check failed; falling back to process-local limit",
-                    exc_info=True,
+                budget = SlidingWindowBudget(
+                    pool, table=CHAT_RATE_BUDGET_TABLE, key=key, limit=self._per_minute
                 )
+                wait = await budget.acquire()
+            except Exception:
+                if self._should_warn_fallback():
+                    logger.warning(
+                        "Chat budget check failed; falling back to process-local limit",
+                        exc_info=True,
+                    )
+            else:
+                if wait is None:
+                    # Mirror allowed hits locally so the fallback continues the
+                    # same budget (instead of granting a fresh one) when the
+                    # database next blips. Denied hits record nothing anywhere.
+                    self._fallback.check(key)
+                return wait
         return self._fallback.check(key)
+
+    def _should_warn_fallback(self) -> bool:
+        """Return True at most once a minute so outages don't spam the log."""
+        now = time.monotonic()
+        if now - self._last_fallback_warn < FALLBACK_WARN_INTERVAL_SECONDS:
+            return False
+        self._last_fallback_warn = now
+        return True
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not scope["path"].startswith(LIMITED_PATH_PREFIX):

@@ -1,69 +1,25 @@
 """Tests for per-IP chat rate limiting (sliding window + middleware)."""
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, BaseMessage
 from pytest import MonkeyPatch
 
 from api.main import create_app
-from api.ratelimit import (
+from api.ratelimit import PUBLIC_RATE_LIMITED, SlidingWindowLimiter
+from db.budgets import (
     CHAT_RATE_SCHEMA_STATEMENTS,
-    PUBLIC_RATE_LIMITED,
-    DbSlidingWindowLimiter,
-    SlidingWindowLimiter,
+    SlidingWindowBudget,
     ensure_chat_rate_schema,
 )
 from db.lifespan import Database
 from tests.conftest import FakeChatModel
-
-
-class FakeCursor:
-    """Minimal async cursor recording statements with scripted reads."""
-
-    def __init__(self, fetchone_results: list[Any] | None = None) -> None:
-        self.executed: list[tuple[str, Any]] = []
-        self._fetchone_results = list(fetchone_results or [])
-
-    async def execute(self, sql: str, params: Any = None) -> None:
-        self.executed.append((sql, params))
-
-    async def fetchone(self) -> Any:
-        if self._fetchone_results:
-            return self._fetchone_results.pop(0)
-        return None
-
-
-class FakeConnection:
-    """Minimal async connection exposing transaction() and cursor()."""
-
-    def __init__(self, cursor: FakeCursor) -> None:
-        self.cursor_obj = cursor
-
-    async def execute(self, sql: str, params: Any = None) -> None:
-        await self.cursor_obj.execute(sql, params)
-
-    @asynccontextmanager
-    async def transaction(self):  # type: ignore[no-untyped-def]
-        yield
-
-    @asynccontextmanager
-    async def cursor(self):  # type: ignore[no-untyped-def]
-        yield self.cursor_obj
-
-
-class FakePool:
-    """Minimal async pool yielding a FakeConnection."""
-
-    def __init__(self, fetchone_results: list[Any] | None = None) -> None:
-        self.cursor = FakeCursor(fetchone_results=fetchone_results)
-        self.conn = FakeConnection(self.cursor)
-
-    @asynccontextmanager
-    async def connection(self):  # type: ignore[no-untyped-def]
-        yield self.conn
+from tests.test_db_chat import FakeCursor, FakePool
 
 
 class FailingPool(FakePool):
@@ -73,6 +29,17 @@ class FailingPool(FakePool):
     async def connection(self):  # type: ignore[no-untyped-def]
         raise RuntimeError("database unreachable")
         yield self.conn
+
+
+def _budget(pool: FakePool, limit: int, key: str = "1.2.3.4") -> SlidingWindowBudget:
+    """Build a chat budget with deterministic (never-prune) sampling."""
+    return SlidingWindowBudget(
+        pool,  # type: ignore[arg-type]
+        table="chat_rate_hits",
+        key=key,
+        limit=limit,
+        global_prune_probability=0.0,
+    )
 
 
 def test_sliding_window_allows_budget_then_blocks_until_window_passes() -> None:
@@ -193,10 +160,10 @@ def test_ensure_chat_rate_schema_runs_budget_ddl() -> None:
 
 
 def test_db_limiter_allows_under_budget_and_prunes_first() -> None:
-    pool = FakePool(fetchone_results=[(1,)])
-    limiter = DbSlidingWindowLimiter(pool, 2)  # type: ignore[arg-type]
+    pool = FakePool(FakeCursor(fetchone_results=[(1,)]))
+    limiter = _budget(pool, 2)
 
-    assert asyncio.run(limiter.check("1.2.3.4")) is None
+    assert asyncio.run(limiter.acquire()) is None
 
     statements = [sql for sql, _ in pool.cursor.executed]
     assert "pg_advisory_xact_lock" in statements[0]
@@ -206,10 +173,10 @@ def test_db_limiter_allows_under_budget_and_prunes_first() -> None:
 
 
 def test_db_limiter_returns_wait_without_inserting_when_exhausted() -> None:
-    pool = FakePool(fetchone_results=[(2,), (45.0,)])
-    limiter = DbSlidingWindowLimiter(pool, 2)  # type: ignore[arg-type]
+    pool = FakePool(FakeCursor(fetchone_results=[(2,), (45.0,)]))
+    limiter = _budget(pool, 2)
 
-    assert asyncio.run(limiter.check("1.2.3.4")) == 45.0
+    assert asyncio.run(limiter.acquire()) == 45.0
 
     statements = [sql for sql, _ in pool.cursor.executed]
     assert not any(sql.startswith("INSERT INTO chat_rate_hits") for sql in statements)
@@ -224,7 +191,9 @@ def test_middleware_counts_against_global_budget_when_pool_present(
     app = create_app()
     app.state.llm_factory = lambda _settings: FakeChatModel(responder=_post_reply)
     # Interleaved reads: budget check, then turn persist (expiry probe, max seq).
-    pool = FakePool(fetchone_results=[(0,), None, (0,), (1,), None, (2,), (2,), (45.0,)])
+    pool = FakePool(
+        FakeCursor(fetchone_results=[(0,), None, (0,), (1,), None, (2,), (2,), (45.0,)])
+    )
     app.state.db = Database(pool=pool, checkpointer=app.state.checkpointer)  # type: ignore[arg-type]
     client = TestClient(app)
 
@@ -235,10 +204,12 @@ def test_middleware_counts_against_global_budget_when_pool_present(
     assert limited.status_code == 429
     assert limited.json()["detail"] == PUBLIC_RATE_LIMITED
 
-    budget_statements = [sql for sql, _ in pool.cursor.executed if "chat_rate_hits" in sql]
-    # Two allowed checks (prune + count + insert) and one exhausted check
-    # (prune + count + backoff probe); the advisory lock carries no table name.
-    assert len(budget_statements) == 3 + 3 + 3
+    # Both allowed requests recorded their hits globally (the sampled global
+    # prune may add statements, but only allowed checks ever insert).
+    inserts = [
+        sql for sql, _ in pool.cursor.executed if sql.startswith("INSERT INTO chat_rate_hits")
+    ]
+    assert len(inserts) == 2
 
 
 def test_middleware_falls_back_to_local_limit_when_database_fails(
@@ -258,3 +229,49 @@ def test_middleware_falls_back_to_local_limit_when_database_fails(
     assert client.post("/chat", json={"message": "one"}).status_code == 200
     assert client.post("/chat", json={"message": "two"}).status_code == 200
     assert client.post("/chat", json={"message": "three"}).status_code == 429
+
+
+def test_fallback_continues_mirrored_budget_after_database_dies(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "[REDACTED]")
+    monkeypatch.setenv("CHAT_RATE_LIMIT_PER_MINUTE", "2")
+    app = create_app()
+    app.state.llm_factory = lambda _settings: FakeChatModel(responder=_post_reply)
+    # Two allowed turns: budget count, expiry probe, max seq each.
+    pool = FakePool(FakeCursor(fetchone_results=[(0,), None, (0,), (1,), None, (2,)]))
+    app.state.db = Database(pool=pool, checkpointer=app.state.checkpointer)  # type: ignore[arg-type]
+    client = TestClient(app)
+
+    assert client.post("/chat", json={"message": "one"}).status_code == 200
+    assert client.post("/chat", json={"message": "two"}).status_code == 200
+
+    # The database dies mid-window: the fallback must continue the mirrored
+    # budget (2 used) instead of granting a fresh allowance.
+    app.state.db.pool = FailingPool()  # type: ignore[arg-type]
+    assert client.post("/chat", json={"message": "three"}).status_code == 429
+
+
+def test_fallback_warning_logs_once_per_minute(
+    monkeypatch: MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "[REDACTED]")
+    monkeypatch.setenv("CHAT_RATE_LIMIT_PER_MINUTE", "100")
+    app = create_app()
+    app.state.llm_factory = lambda _settings: FakeChatModel(responder=_post_reply)
+    app.state.db = Database(  # type: ignore[arg-type]
+        pool=FailingPool(), checkpointer=app.state.checkpointer
+    )
+    client = TestClient(app)
+
+    with caplog.at_level(logging.WARNING, logger="api.ratelimit"):
+        assert client.post("/chat", json={"message": "one"}).status_code == 200
+        assert client.post("/chat", json={"message": "two"}).status_code == 200
+        assert client.post("/chat", json={"message": "three"}).status_code == 200
+
+    fallback_warnings = [
+        record
+        for record in caplog.records
+        if "falling back to process-local limit" in record.message
+    ]
+    assert len(fallback_warnings) == 1

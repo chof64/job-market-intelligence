@@ -11,14 +11,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 from psycopg_pool import AsyncConnectionPool
 
 from api.config import Settings
-from api.ratelimit import ensure_chat_rate_schema
 from db.analysis import ensure_analysis_schema
+from db.budgets import ensure_chat_rate_schema, ensure_tinyfish_schema
 from db.chat import ensure_chat_schema
 from db.checkpointer import ResilientAsyncPostgresSaver, create_checkpointer_pool
 from db.jobs import ensure_jobs_schema, ensure_trgm_search_indexes
 from db.pool import check_connection, create_pool
 from db.rollups import ensure_rollups_schema
-from providers.tinyfish import ensure_tinyfish_schema
 
 logger = logging.getLogger(__name__)
 
