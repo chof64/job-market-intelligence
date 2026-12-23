@@ -24,10 +24,46 @@ logger = logging.getLogger(__name__)
 SEARCH_PURPOSE = "Labour-market research: answer a job-market question with current web evidence."
 FETCH_PURPOSE = "Labour-market research: read the page content to answer a job-market question."
 
+# Postgres pool for centralized cross-worker budgets, set once by
+# get_general_tools. Stays None without a database (process-local budgets).
+_budget_pool: Any | None = None
+
+# Shared clients keyed by connection-relevant settings, so tool calls reuse
+# one HTTP client (and its connection pool) per configuration instead of
+# paying for a fresh connection every time.
+_client_cache: dict[tuple[Any, ...], TinyFishClient] = {}
+
+
+def set_budget_pool(pool: Any | None) -> None:
+    """Set the pool used for centralized budgets (None restores local budgets)."""
+    global _budget_pool
+    _budget_pool = pool
+
+
+def _client_cache_key(settings: Settings) -> tuple[Any, ...]:
+    """Return the cache key identifying one shared-client configuration."""
+    return (
+        settings.tinyfish_api_key.strip(),
+        settings.resolved_tinyfish_search_base_url,
+        settings.resolved_tinyfish_fetch_base_url,
+        settings.tinyfish_timeout_seconds,
+        settings.tinyfish_search_per_minute,
+        settings.tinyfish_fetch_urls_per_minute,
+        id(_budget_pool) if _budget_pool is not None else None,
+    )
+
 
 def _build_client(settings: Settings) -> TinyFishClient:
-    """Create the TinyFish client. Split out so tests can inject a fake."""
-    return build_tinyfish_client(settings)
+    """Return the shared TinyFish client for these settings (cached per process).
+
+    Split out so tests can inject a fake.
+    """
+    key = _client_cache_key(settings)
+    client = _client_cache.get(key)
+    if client is None:
+        client = build_tinyfish_client(settings, pool=_budget_pool)
+        _client_cache[key] = client
+    return client
 
 
 def _pick(result: dict[str, Any], *keys: str) -> dict[str, Any]:

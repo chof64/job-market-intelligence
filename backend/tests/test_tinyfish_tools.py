@@ -79,6 +79,21 @@ def _clean_tinyfish_env(monkeypatch: MonkeyPatch) -> None:
         monkeypatch.delenv(key, raising=False)
 
 
+@pytest.fixture
+def clean_client_cache_fixture() -> Any:
+    """Isolate the shared-client cache and budget pool around one test."""
+    snapshot_cache = dict(tinyfish_tools._client_cache)
+    snapshot_pool = tinyfish_tools._budget_pool
+    tinyfish_tools._client_cache.clear()
+    tinyfish_tools._budget_pool = None
+    try:
+        yield None
+    finally:
+        tinyfish_tools._client_cache.clear()
+        tinyfish_tools._client_cache.update(snapshot_cache)
+        tinyfish_tools._budget_pool = snapshot_pool
+
+
 def _install_fake(monkeypatch: MonkeyPatch, fake: FakeTinyFishClient) -> None:
     monkeypatch.setattr(tinyfish_tools, "_build_client", lambda settings: fake)
 
@@ -392,3 +407,52 @@ def test_chat_route_registers_web_tools_when_key_is_set(monkeypatch: MonkeyPatch
     body = response.json()
     assert body["tools_used"] == ["web_search"]
     assert body["message"] == "Found one lead: https://example.com/jobs"
+
+
+def test_build_client_reuses_one_client_per_settings(
+    monkeypatch: MonkeyPatch, clean_client_cache_fixture: Any
+) -> None:
+    _ = clean_client_cache_fixture
+    monkeypatch.setenv("TINYFISH_API_KEY", "test")
+
+    first = tinyfish_tools._build_client(Settings())
+    second = tinyfish_tools._build_client(Settings())
+
+    assert first is second
+
+    monkeypatch.setenv("TINYFISH_API_KEY", "other")
+    assert tinyfish_tools._build_client(Settings()) is not first
+
+
+def test_build_client_enables_centralized_budget_with_pool(
+    monkeypatch: MonkeyPatch, clean_client_cache_fixture: Any
+) -> None:
+    _ = clean_client_cache_fixture
+    monkeypatch.setenv("TINYFISH_API_KEY", "[REDACTED]")
+    pool = object()
+
+    tinyfish_tools.set_budget_pool(pool)
+    pooled = tinyfish_tools._build_client(Settings())
+
+    assert pooled._db_search_limiter is not None
+    assert pooled._db_fetch_limiter is not None
+
+    tinyfish_tools.set_budget_pool(None)
+    local = tinyfish_tools._build_client(Settings())
+
+    assert local._db_search_limiter is None
+    assert local._db_fetch_limiter is None
+
+
+def test_get_general_tools_wires_budget_pool(
+    monkeypatch: MonkeyPatch, clean_client_cache_fixture: Any
+) -> None:
+    _ = clean_client_cache_fixture
+    monkeypatch.setenv("TINYFISH_API_KEY", "[REDACTED]")
+    pool = object()
+
+    get_general_tools(Settings(), pool=pool)  # type: ignore[arg-type]
+    assert tinyfish_tools._budget_pool is pool
+
+    get_general_tools(Settings())
+    assert tinyfish_tools._budget_pool is None

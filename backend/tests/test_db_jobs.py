@@ -24,6 +24,7 @@ from db.jobs import (
     UPSERT_SCHEDULE_FAILED_SQL,
     UPSERT_SCHEDULE_START_SQL,
     ensure_jobs_schema,
+    ensure_trgm_search_indexes,
     finish_ingestion_run,
     get_ingestion_schedule,
     try_start_ingestion_run,
@@ -116,6 +117,43 @@ def test_ensure_jobs_schema_runs_all_ddl_statements_in_transaction() -> None:
 
     assert pool.conn.transactions == 1
     assert [sql for sql, _ in pool.cursor.executed] == list(SCHEMA_STATEMENTS)
+
+
+def test_ensure_trgm_search_indexes_creates_extension_and_indexes() -> None:
+    pool = FakePool(fetchone_results=[(1,)])
+    asyncio.run(ensure_trgm_search_indexes(pool))  # type: ignore[arg-type]
+
+    statements = [sql for sql, _ in pool.cursor.executed]
+    assert statements[0] == "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+    assert "FROM pg_extension" in statements[1]
+    assert "idx_job_postings_city_trgm" in statements[2]
+    assert "idx_job_postings_location_trgm" in statements[3]
+    assert "idx_job_postings_company_trgm" in statements[4]
+    assert all("gin_trgm_ops" in sql for sql in statements[2:])
+
+
+def test_ensure_trgm_search_indexes_skips_when_extension_missing() -> None:
+    pool = FakePool(fetchone_results=[None])
+    asyncio.run(ensure_trgm_search_indexes(pool))  # type: ignore[arg-type]
+
+    statements = [sql for sql, _ in pool.cursor.executed]
+    assert len(statements) == 2
+    assert all("CREATE INDEX" not in sql for sql in statements)
+
+
+def test_ensure_trgm_search_indexes_skips_when_install_fails() -> None:
+    pool = FakePool()
+    original_execute = pool.cursor.execute
+
+    async def failing_execute(sql: str, params: Any = None) -> None:
+        if "CREATE EXTENSION" in sql:
+            raise RuntimeError("permission denied to create extension")
+        await original_execute(sql, params)
+
+    pool.cursor.execute = failing_execute  # type: ignore[method-assign]
+    asyncio.run(ensure_trgm_search_indexes(pool))  # type: ignore[arg-type]
+
+    assert pool.cursor.executed == []
 
 
 def test_upsert_job_postings_sends_all_rows_and_matches_all_sql_params() -> None:

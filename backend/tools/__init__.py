@@ -6,7 +6,7 @@ from psycopg_pool import AsyncConnectionPool
 from api.config import Settings
 from tools.compensation import convert_salary_period
 from tools.market import build_market_tools
-from tools.tinyfish_tools import fetch_pages, web_search
+from tools.tinyfish_tools import fetch_pages, set_budget_pool, web_search
 
 GENERAL_TOOLS = [
     convert_salary_period,
@@ -34,6 +34,9 @@ def get_general_tools(
             )
         )
     if resolved.tinyfish_configured:
+        # Wires the centralized Postgres budget counters (None keeps
+        # process-local budgets when no database is configured).
+        set_budget_pool(pool)
         tools.extend(WEB_TOOLS)
     return tools
 

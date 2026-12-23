@@ -52,6 +52,7 @@ export function ChatComposer({ isSending, disabled = false, onSend }: ChatCompos
           placeholder="Ask about roles, salaries, or skills..."
           disabled={locked}
           rows={1}
+          maxLength={8000}
           className="chat-textarea-autosize min-w-0 flex-1 resize-none rounded-3xl border border-border/60 bg-muted/80 px-4 py-[9px] text-base leading-6 text-foreground outline-none transition-[background-color,border-color] duration-150 placeholder:text-muted-foreground hover:bg-muted focus-visible:border-border focus-visible:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground/50 disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm forced-colors:border-[CanvasText]"
         />
         <Button

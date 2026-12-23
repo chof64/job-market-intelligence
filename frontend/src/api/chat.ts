@@ -123,6 +123,7 @@ const SERVICE_UNAVAILABLE_ERROR =
 const TIMEOUT_ERROR =
   "The request took too long to complete. Please try again or simplify your question.";
 const INVALID_REQUEST_ERROR = "Please check your message and try again.";
+export const RATE_LIMITED_ERROR = "Too many chat requests. Please wait a moment and try again.";
 
 function publicErrorMessage(status: unknown, code?: unknown): string {
   if (code === "provider_timeout" || code === "stream_timeout" || status === 504) {
@@ -130,6 +131,9 @@ function publicErrorMessage(status: unknown, code?: unknown): string {
   }
   if (code === "service_unavailable" || status === 503) {
     return SERVICE_UNAVAILABLE_ERROR;
+  }
+  if (code === "rate_limited" || status === 429) {
+    return RATE_LIMITED_ERROR;
   }
   if (status === 422) {
     return INVALID_REQUEST_ERROR;

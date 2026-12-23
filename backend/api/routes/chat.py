@@ -5,13 +5,19 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from api.config import Settings
-from db.chat import get_thread_history, resolve_threads, save_chat_turn
+from db.chat import (
+    derive_thread_title,
+    get_thread_history,
+    reserve_chat_thread,
+    resolve_threads,
+    save_chat_turn,
+)
 from providers.llm import LLMConfigurationError, LLMStreamTimeoutError
 from schemas.chat import (
     ChatRequest,
@@ -78,6 +84,17 @@ async def _persist_chat_turn(
         logger.warning("Failed to persist chat turn for thread %s", thread_id, exc_info=True)
 
 
+async def _reserve_chat_thread(request: Request, *, thread_id: str, message: str) -> None:
+    """Best-effort thread reservation at turn start; never fails the turn."""
+    pool = _get_pool(request)
+    if pool is None:
+        return
+    try:
+        await reserve_chat_thread(pool, thread_id, derive_thread_title(message))
+    except Exception:
+        logger.warning("Failed to reserve chat thread %s", thread_id, exc_info=True)
+
+
 def _get_or_create_graph(request: Request) -> Any:
     """Return the cached compiled workflow graph, building it lazily on first use."""
     graph = getattr(request.app.state, "general_graph", None)
@@ -117,11 +134,15 @@ async def chat_turn(payload: ChatRequest, request: Request) -> ChatResponse:
     """Run one conversational turn through the general workflow."""
     try:
         graph = _get_or_create_graph(request)
+        # Resolve the id up front so the thread row exists before any
+        # checkpoint is written, even when this turn never completes.
+        thread_id = payload.thread_id or str(uuid4())
+        await _reserve_chat_thread(request, thread_id=thread_id, message=payload.message)
         turn_task = asyncio.ensure_future(
             run_chat_turn(
                 graph,
                 message=payload.message,
-                thread_id=payload.thread_id,
+                thread_id=thread_id,
             )
         )
         watch_task = asyncio.ensure_future(_wait_for_disconnect(request))
@@ -191,12 +212,17 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
         logger.exception("Chat stream failed before streaming for workflow=general")
         raise HTTPException(status_code=502, detail=PUBLIC_UPSTREAM_ERROR) from None
 
+    # Resolve the id up front so the thread row exists before any checkpoint
+    # is written, even when this turn never completes.
+    thread_id = payload.thread_id or str(uuid4())
+    await _reserve_chat_thread(request, thread_id=thread_id, message=payload.message)
+
     async def _event_stream() -> AsyncIterator[str]:
         try:
             async for name, data in run_chat_stream(
                 graph,
                 message=payload.message,
-                thread_id=payload.thread_id,
+                thread_id=thread_id,
                 stream_timeout_seconds=settings.chat_stream_timeout_seconds,
                 heartbeat_seconds=settings.chat_stream_heartbeat_seconds,
             ):

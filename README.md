@@ -1,6 +1,6 @@
 # Job Market Intelligence
 
-An AI-powered hiring and labor-market intelligence web application built with **LangGraph**, **FastAPI**, and **OpenUI**. This project started as a hands-on build challenge to create a job-market scout using **LangGraph**—exploring stateful multi-step orchestration, human-in-the-loop clarification, tool-driven market analysis, and context-aware generative UI.
+An AI-powered hiring and labor-market intelligence web application built with **LangGraph**, **FastAPI**, and **OpenUI**. This project started as a hands-on build challenge to create a job-market scout using **LangGraph**—exploring stateful multi-step orchestration, tool-driven market analysis, and context-aware generative UI.
 
 Turn natural-language hiring queries into structured market briefs—or explore job-market data interactively through a conversational chat interface.
 
@@ -8,9 +8,7 @@ Turn natural-language hiring queries into structured market briefs—or explore 
 
 ## Features
 
-* **Two-Workflow LangGraph Architecture:**
-  * **Market Intelligence Workflow:** Handles role and location intake, pauses via human-in-the-loop (`interrupt` / `Command(resume=...)`) when a request is ambiguous, gathers and deduplicates postings (with bounded search-broadening retries), analyzes demand, pay, and skills in batches, and produces structured brief outputs.
-  * **General Conversational Workflow:** A tool-enabled fallback flow for open-ended Q&A, database/corpus stats, and follow-up questions.
+* **General Conversational Workflow (LangGraph):** A tool-enabled ReAct agent for job-market Q&A, database stats, salary conversions, and follow-ups, with bounded tool steps, SSE-streamed tokens, and OpenUI-renderable answers. An entry router dispatches messages so dedicated workflows can plug in later as peers.
 * **Generative Chat UI (React + OpenUI):** Renders visual components tailored to context alongside conversational responses and follow-up prompt suggestions.
 * **Unlisted Chat Threads:** Every conversation gets a shareable `/chat/<uuid>` link with server-persisted history; anyone with the link can revisit and continue it, and idle threads expire after 7 days.
 * **Pre-Seeded Job Data & Checkpointing:** Normalizes listings from public job-board endpoints into a database for fast querying and stats, paired with LangGraph checkpointing for multi-turn state persistence.

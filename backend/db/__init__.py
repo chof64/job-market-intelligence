@@ -14,6 +14,7 @@ from db.chat import (
 from db.checkpointer import ResilientAsyncPostgresSaver, create_checkpointer_pool
 from db.jobs import (
     ensure_jobs_schema,
+    ensure_trgm_search_indexes,
     finish_ingestion_run,
     get_ingestion_schedule,
     try_start_ingestion_run,
@@ -36,6 +37,7 @@ __all__ = [
     "derive_thread_title",
     "ensure_chat_schema",
     "ensure_jobs_schema",
+    "ensure_trgm_search_indexes",
     "finish_ingestion_run",
     "get_ingestion_schedule",
     "get_thread_history",

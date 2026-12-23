@@ -11,6 +11,7 @@ from psycopg import OperationalError
 from psycopg import errors as psycopg_errors
 
 from db.chat import (
+    RESERVE_THREAD_SQL,
     SCHEMA_STATEMENTS,
     ChatCleanupScheduler,
     delete_expired_threads,
@@ -18,6 +19,7 @@ from db.chat import (
     derive_thread_title,
     ensure_chat_schema,
     get_thread_history,
+    reserve_chat_thread,
     resolve_threads,
     save_chat_turn,
 )
@@ -379,6 +381,28 @@ def test_resolve_threads_returns_empty_without_querying() -> None:
 
     assert summaries == []
     assert pool.cursor.executed == []
+
+
+def test_reserve_chat_thread_inserts_zero_message_row() -> None:
+    thread_id = _thread_id()
+    pool = FakePool()
+
+    asyncio.run(reserve_chat_thread(pool, thread_id, "Hello"))  # type: ignore[arg-type]
+
+    assert len(pool.cursor.executed) == 1
+    sql, params = pool.cursor.executed[0]
+    assert sql == RESERVE_THREAD_SQL
+    assert params == (thread_id, "Hello")
+    assert "ON CONFLICT (thread_id) DO NOTHING" in sql
+
+
+def test_resolve_threads_sql_excludes_zero_message_rows() -> None:
+    pool = FakePool(FakeCursor(fetchall_results=[[]]))
+
+    asyncio.run(resolve_threads(pool, [_thread_id()], retention_days=7.0))  # type: ignore[arg-type]
+
+    sql, _params = pool.cursor.executed[0]
+    assert "message_count > 0" in sql
 
 
 def test_delete_expired_threads_returns_deleted_ids() -> None:

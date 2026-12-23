@@ -284,6 +284,7 @@ _SENIORITY_TITLE_RULES: tuple[tuple[SeniorityLevel, tuple[str, ...]], ...] = (
         ),
     ),
     ("senior", ("senior", "sr")),
+    ("mid", ("mid", "mid-level", "midlevel", "intermediate")),
     ("entry", ("junior", "jr", "entry level", "entry-level", "graduate")),
 )
 

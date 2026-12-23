@@ -67,6 +67,12 @@ ON CONFLICT (thread_id) DO UPDATE SET
     message_count = chat_threads.message_count + 2
 """
 
+RESERVE_THREAD_SQL = """
+INSERT INTO chat_threads (thread_id, title, last_active_at, message_count)
+VALUES (%s::uuid, %s, NOW(), 0)
+ON CONFLICT (thread_id) DO NOTHING
+"""
+
 MAX_SEQ_SQL = "SELECT COALESCE(MAX(seq), 0) FROM chat_messages WHERE thread_id = %s::uuid"
 
 INSERT_MESSAGE_SQL = """
@@ -93,6 +99,7 @@ RESOLVE_THREADS_SQL = """
 SELECT thread_id, title, last_active_at, message_count
 FROM chat_threads
 WHERE thread_id = ANY(%s::uuid[])
+  AND message_count > 0
 """
 
 DELETE_THREAD_SQL = "DELETE FROM chat_threads WHERE thread_id = %s::uuid"
@@ -161,6 +168,22 @@ async def _expire_thread_if_stale(
         await cur.execute(DELETE_THREAD_SQL, (thread_id,))
     await delete_thread_checkpoints(checkpointer, thread_id)
     return True
+
+
+async def reserve_chat_thread(
+    pool: AsyncConnectionPool,
+    thread_id: str,
+    title: str,
+) -> None:
+    """Create a zero-message thread row so every checkpoint has retention cover.
+
+    Called at turn start, before the graph runs: turns that fail or abort
+    before their first persist would otherwise leave checkpoints with no
+    chat_threads row for the expiry sweep to find. Resolve omits zero-message
+    rows, so failed starts never surface in the sidebar.
+    """
+    async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        await cur.execute(RESERVE_THREAD_SQL, (thread_id, title))
 
 
 async def save_chat_turn(

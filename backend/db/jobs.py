@@ -1,6 +1,7 @@
 """PostgreSQL schema bootstrap and storage operations for job postings."""
 
 import json
+import logging
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
@@ -12,6 +13,8 @@ from schemas.jobs import (
     IngestionScheduleState,
     NormalizedJobPosting,
 )
+
+logger = logging.getLogger(__name__)
 
 # Idempotent DDL statements run at app startup (matching AsyncPostgresSaver.setup()).
 # Statements are kept separate so each executes cleanly under PgBouncer transaction pooling.
@@ -463,6 +466,50 @@ async def ensure_jobs_schema(pool: AsyncConnectionPool) -> None:
     async with pool.connection() as conn, conn.transaction():
         for statement in SCHEMA_STATEMENTS:
             await conn.execute(statement)
+
+
+# Trigram indexes accelerating city/company substring filters (ILIKE %...%),
+# which otherwise scan the whole table on every filtered search.
+TRGM_INDEX_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE INDEX IF NOT EXISTS idx_job_postings_city_trgm
+        ON job_postings USING GIN (city gin_trgm_ops)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_job_postings_location_trgm
+        ON job_postings USING GIN (location gin_trgm_ops)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_job_postings_company_trgm
+        ON job_postings USING GIN (company_name gin_trgm_ops)
+    """,
+)
+
+
+async def ensure_trgm_search_indexes(pool: AsyncConnectionPool) -> None:
+    """Create trigram substring-search indexes when the pg_trgm extension is available.
+
+    Skips quietly (leaving substring filters on sequential scans) when the
+    extension cannot be installed, e.g. managed Postgres without install
+    rights, instead of failing startup.
+    """
+    async with pool.connection() as conn:
+        try:
+            async with conn.transaction():
+                await conn.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+        except Exception:
+            logger.warning(
+                "pg_trgm extension unavailable; skipping trigram search indexes",
+                exc_info=True,
+            )
+            return
+        async with conn.transaction(), conn.cursor() as cur:
+            await cur.execute("SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'")
+            if await cur.fetchone() is None:
+                logger.warning("pg_trgm extension unavailable; skipping trigram search indexes")
+                return
+            for statement in TRGM_INDEX_STATEMENTS:
+                await cur.execute(statement)
 
 
 async def upsert_job_postings(

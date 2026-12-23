@@ -14,9 +14,10 @@ from api.config import Settings
 from db.analysis import ensure_analysis_schema
 from db.chat import ensure_chat_schema
 from db.checkpointer import ResilientAsyncPostgresSaver, create_checkpointer_pool
-from db.jobs import ensure_jobs_schema
+from db.jobs import ensure_jobs_schema, ensure_trgm_search_indexes
 from db.pool import check_connection, create_pool
 from db.rollups import ensure_rollups_schema
+from providers.tinyfish import ensure_tinyfish_schema
 
 logger = logging.getLogger(__name__)
 
@@ -85,11 +86,13 @@ async def database_lifespan(settings: Settings) -> AsyncIterator[Database]:
 
 
 async def _ensure_app_schema(pool: AsyncConnectionPool) -> None:
-    """Apply idempotent app DDL (jobs, analysis, rollup, and chat tables)."""
+    """Apply idempotent app DDL (jobs, analysis, rollup, chat, and budget tables)."""
     await ensure_jobs_schema(pool)
+    await ensure_trgm_search_indexes(pool)
     await ensure_analysis_schema(pool)
     await ensure_rollups_schema(pool)
     await ensure_chat_schema(pool)
+    await ensure_tinyfish_schema(pool)
 
 
 async def _ensure_app_schema_on_direct(direct_url: str) -> None:
