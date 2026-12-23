@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     # under the frontend's 30s idle timeout so healthy turns never look stalled.
     chat_stream_heartbeat_seconds: float = Field(default=10.0, gt=0)
     # Max /chat requests per minute per client IP (all chat routes share one
-    # budget). Enforced per server worker; divide by worker count when scaling.
+    # budget). Counted globally in Postgres when a database is configured.
     chat_rate_limit_per_minute: int = Field(default=60, ge=1)
     # Honor X-Forwarded-For for client IPs. Enable only behind a proxy that
     # sets it; otherwise clients could spoof their way around rate limits.

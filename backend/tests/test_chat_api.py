@@ -270,9 +270,9 @@ def test_chat_reserves_thread_even_when_turn_fails(monkeypatch: MonkeyPatch) -> 
     assert response.status_code == 502
 
     # The failed turn wrote checkpoints, so its thread row must exist for the
-    # retention sweep even though no turn was ever persisted.
-    assert len(pool.cursor.executed) == 1
-    sql, params = pool.cursor.executed[0]
+    # retention sweep even though no turn was ever persisted. The reserve runs
+    # after the rate-budget check, so it is the last statement executed.
+    sql, params = pool.cursor.executed[-1]
     assert sql == RESERVE_THREAD_SQL
     assert params is not None and params[1] == "Hello"
 
@@ -294,9 +294,9 @@ def test_chat_reserve_uses_response_thread_id(monkeypatch: MonkeyPatch) -> None:
     assert response.status_code == 200
     body = response.json()
 
-    sql, params = pool.cursor.executed[0]
-    assert sql == RESERVE_THREAD_SQL
-    assert params is not None and params[0] == body["thread_id"]
+    reserve = [(sql, params) for sql, params in pool.cursor.executed if sql == RESERVE_THREAD_SQL]
+    assert len(reserve) == 1
+    assert reserve[0][1] is not None and reserve[0][1][0] == body["thread_id"]
 
 
 def test_chat_maps_upstream_error_to_502_without_leaking_key(monkeypatch: MonkeyPatch) -> None:

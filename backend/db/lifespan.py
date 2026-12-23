@@ -11,6 +11,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from psycopg_pool import AsyncConnectionPool
 
 from api.config import Settings
+from api.ratelimit import ensure_chat_rate_schema
 from db.analysis import ensure_analysis_schema
 from db.chat import ensure_chat_schema
 from db.checkpointer import ResilientAsyncPostgresSaver, create_checkpointer_pool
@@ -93,6 +94,7 @@ async def _ensure_app_schema(pool: AsyncConnectionPool) -> None:
     await ensure_rollups_schema(pool)
     await ensure_chat_schema(pool)
     await ensure_tinyfish_schema(pool)
+    await ensure_chat_rate_schema(pool)
 
 
 async def _ensure_app_schema_on_direct(direct_url: str) -> None:

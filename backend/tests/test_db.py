@@ -123,6 +123,10 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
         _ = pool
         events.append("tinyfish_schema")
 
+    async def fake_rate_schema(pool: Any) -> None:
+        _ = pool
+        events.append("rate_schema")
+
     class FakeSaver:
         def __init__(self, conn: Any) -> None:
             self.conn = conn
@@ -140,6 +144,7 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
     monkeypatch.setattr(db.lifespan, "ensure_rollups_schema", fake_rollups_schema)
     monkeypatch.setattr(db.lifespan, "ensure_chat_schema", fake_chat_schema)
     monkeypatch.setattr(db.lifespan, "ensure_tinyfish_schema", fake_tinyfish_schema)
+    monkeypatch.setattr(db.lifespan, "ensure_chat_rate_schema", fake_rate_schema)
     monkeypatch.setattr(db.lifespan, "ResilientAsyncPostgresSaver", FakeSaver)
 
     settings = Settings(
@@ -169,6 +174,7 @@ def test_lifespan_with_database_opens_pool_and_runs_setup(monkeypatch: MonkeyPat
         "rollups_schema",
         "chat_schema",
         "tinyfish_schema",
+        "rate_schema",
         "saver:built",
         "setup",
         "checkpointer:close",
@@ -241,6 +247,9 @@ def test_lifespan_with_split_urls_uses_pooled_for_runtime_direct_for_migrations(
     monkeypatch.setattr(
         db.lifespan, "ensure_tinyfish_schema", lambda pool: fake_schema("tinyfish_schema", pool)
     )
+    monkeypatch.setattr(
+        db.lifespan, "ensure_chat_rate_schema", lambda pool: fake_schema("rate_schema", pool)
+    )
     monkeypatch.setattr(db.lifespan, "ResilientAsyncPostgresSaver", FakeSaver)
 
     settings = Settings(database_url=direct, database_pooled_url=pooled)
@@ -266,6 +275,7 @@ def test_lifespan_with_split_urls_uses_pooled_for_runtime_direct_for_migrations(
         f"rollups_schema:{direct}",
         f"chat_schema:{direct}",
         f"tinyfish_schema:{direct}",
+        f"rate_schema:{direct}",
         f"app:{direct}:close",
         f"checkpointer:{direct}:open",
         f"saver:built:{direct}",

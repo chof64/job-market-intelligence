@@ -58,7 +58,8 @@ def test_resolve_returns_503_without_database() -> None:
 
 def test_chat_turn_persists_history_when_database_present(monkeypatch: MonkeyPatch) -> None:
     app = _app_with_fake_llm(monkeypatch)
-    pool = FakePool(FakeCursor(fetchone_results=[None, (0,)]))
+    # Reads in order: rate-budget count, expiry probe, max seq.
+    pool = FakePool(FakeCursor(fetchone_results=[(0,), None, (0,)]))
     app.state.db = SimpleNamespace(pool=pool)
     client = TestClient(app)
 
@@ -77,7 +78,8 @@ def test_chat_turn_persists_history_when_database_present(monkeypatch: MonkeyPat
 
 def test_chat_stream_persists_turn_on_complete_frame(monkeypatch: MonkeyPatch) -> None:
     app = _app_with_fake_llm(monkeypatch)
-    pool = FakePool(FakeCursor(fetchone_results=[None, (0,)]))
+    # Reads in order: rate-budget count, expiry probe, max seq.
+    pool = FakePool(FakeCursor(fetchone_results=[(0,), None, (0,)]))
     app.state.db = SimpleNamespace(pool=pool)
     client = TestClient(app)
 
@@ -100,7 +102,8 @@ def test_get_thread_returns_history_when_database_present(monkeypatch: MonkeyPat
     now = datetime.now(UTC)
     pool = FakePool(
         FakeCursor(
-            fetchone_results=[(now,), (thread_id, "Hello", now, now, 2)],
+            # Reads in order: rate-budget count, expiry probe, thread row.
+            fetchone_results=[(0,), (now,), (thread_id, "Hello", now, now, 2)],
             fetchall_results=[
                 [
                     (1, "user", "Hello", [], [], [], now),
@@ -153,6 +156,7 @@ def test_resolve_returns_summaries_for_known_threads(monkeypatch: MonkeyPatch) -
     assert summary["title"] == "Hello"
     assert summary["message_count"] == 2
     assert summary["last_active_at"] is not None
-    # Invalid and duplicate ids never reach SQL.
-    _, params = pool.cursor.executed[0]
+    # Invalid and duplicate ids never reach SQL. The resolve query runs
+    # after the rate-budget check, so it is the last statement executed.
+    _, params = pool.cursor.executed[-1]
     assert params == ([thread_id],)
