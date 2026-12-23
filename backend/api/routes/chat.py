@@ -94,6 +94,11 @@ def _get_or_create_graph(request: Request) -> Any:
         checkpointer=request.app.state.checkpointer,
         ttft_timeout_seconds=settings.llm_ttft_timeout_seconds,
         stream_idle_timeout_seconds=settings.llm_stream_idle_timeout_seconds,
+        compaction_enabled=settings.compaction_enabled,
+        compaction_trigger_tokens=settings.compaction_trigger_tokens,
+        compaction_keep_last_turns=settings.compaction_keep_last_turns,
+        compaction_summary_max_tokens=settings.compaction_summary_max_tokens,
+        compaction_max_messages=settings.compaction_max_messages,
     )
     request.app.state.general_graph = graph
     return graph

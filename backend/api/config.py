@@ -6,7 +6,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Env prefixes owned by this app. Vars under these prefixes that look like
 # typos of known settings fail fast instead of being silently ignored.
-_TYPO_PREFIXES = ("LLM_", "CORS_", "DATABASE_", "TINYFISH_", "INGEST_", "ANALYSIS_", "SESSION_")
+_TYPO_PREFIXES = (
+    "LLM_",
+    "CORS_",
+    "DATABASE_",
+    "TINYFISH_",
+    "INGEST_",
+    "ANALYSIS_",
+    "SESSION_",
+    "COMPACTION_",
+)
 
 # Default TinyFish API hosts. Single copy: field defaults, resolved_*
 # fallbacks, and providers/tinyfish.py all use these.
@@ -115,6 +124,20 @@ class Settings(BaseSettings):
     # LangGraph checkpoints; any fetch or new turn counts as interaction.
     session_retention_days: float = Field(default=7.0, gt=0)
     session_cleanup_interval_hours: float = Field(default=24.0, gt=0)
+
+    # Conversation compaction: fold old turns into a rolling summary so long
+    # threads stop resending raw history on every turn. The UI keeps full
+    # history from the database; compaction only trims what the model sees.
+    compaction_enabled: bool = True
+    # Compact when stored history exceeds this estimate (or the message cap).
+    compaction_trigger_tokens: int = Field(default=8000, ge=1)
+    # Most recent user turns kept verbatim; older turns become the summary.
+    compaction_keep_last_turns: int = Field(default=2, ge=1)
+    # Upper bound for the rolling summary itself.
+    compaction_summary_max_tokens: int = Field(default=1000, ge=1)
+    # Backstop: compact past this many stored messages even under the token
+    # trigger (many tiny turns still cost per-message overhead).
+    compaction_max_messages: int = Field(default=24, ge=1)
 
     @field_validator("database_url", "database_pooled_url")
     @classmethod

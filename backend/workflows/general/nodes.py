@@ -16,6 +16,7 @@ from providers.llm import (
 from workflows.general.openui_prompt import OPENUI_SYSTEM_GUIDANCE
 from workflows.general.parser import FALLBACK_REPLY, parse_assistant_response
 from workflows.general.state import DEFAULT_MAX_TOOL_STEPS, GeneralState
+from workflows.general.tokens import log_llm_call
 
 SYSTEM_PROMPT = (
     "You are the Job Market Intelligence assistant, a catch-all conversational agent "
@@ -65,6 +66,8 @@ TOOL_LIMIT_GUIDANCE = (
     "Tool step limit reached. Provide a concise final answer using only the "
     "information gathered so far without calling any more tools."
 )
+
+SUMMARY_MESSAGE_PREFIX = "Earlier conversation (summarized; the full recent turns follow below):\n"
 
 DEFAULT_NEXT_PROMPTS = [
     "Show an overview of the indexed job market",
@@ -141,7 +144,11 @@ def create_agent_node(
         step_count = state.get("tool_step_count", 0)
         max_steps = state.get("max_tool_steps", DEFAULT_MAX_TOOL_STEPS)
         history = list(state.get("messages", []))
-        prompt_messages: list[AnyMessage] = [SystemMessage(content=SYSTEM_PROMPT), *history]
+        prompt_messages: list[AnyMessage] = [SystemMessage(content=SYSTEM_PROMPT)]
+        summary = (state.get("summary", "") or "").strip()
+        if summary:
+            prompt_messages.append(SystemMessage(content=SUMMARY_MESSAGE_PREFIX + summary))
+        prompt_messages.extend(history)
 
         if tool_list and step_count < max_steps:
             response = await astream_assistant_message(
@@ -149,6 +156,12 @@ def create_agent_node(
                 prompt_messages,
                 ttft_timeout_seconds=ttft_timeout_seconds,
                 idle_timeout_seconds=stream_idle_timeout_seconds,
+            )
+            log_llm_call(
+                "agent",
+                prompt_messages,
+                tools=tool_list,
+                response_text=extract_text_content(response.content),
             )
             if isinstance(response, AIMessage) and response.tool_calls:
                 return {
@@ -167,6 +180,12 @@ def create_agent_node(
             prompt_messages,
             ttft_timeout_seconds=ttft_timeout_seconds,
             idle_timeout_seconds=stream_idle_timeout_seconds,
+        )
+        # Unbound call: no tool schemas are sent, so tools are excluded.
+        log_llm_call(
+            "agent",
+            prompt_messages,
+            response_text=extract_text_content(response.content),
         )
         if isinstance(response, AIMessage) and response.tool_calls:
             fallback_text = (
